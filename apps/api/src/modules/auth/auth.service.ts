@@ -1,0 +1,94 @@
+import { Injectable, UnauthorizedException } from "@nestjs/common";
+import { createHash, randomBytes } from "node:crypto";
+import { eq, and, isNull, lt, gt } from "drizzle-orm";
+import { ApiError } from "@nagadb/shared";
+import { db, schema } from "../../registry/db.js";
+import { Caller, scopesForRole } from "../../common/request-context.js";
+import { verifyPassword } from "../../common/crypto.js";
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+@Injectable()
+export class AuthService {
+  newApiKey() {
+    const key = `ndb_${randomBytes(24).toString("base64url")}`;
+    return { key, hash: sha256(key), prefix: key.slice(0, 11) };
+  }
+
+  async resolveApiKey(raw: string): Promise<Caller | null> {
+    if (!raw.startsWith("ndb_")) return null;
+    const hash = sha256(raw);
+    const [client] = await db
+      .select()
+      .from(schema.apiClients)
+      .where(and(eq(schema.apiClients.keyHash, hash), isNull(schema.apiClients.revokedAt)));
+    if (!client) return null;
+    await db.update(schema.apiClients).set({ lastUsedAt: new Date() }).where(eq(schema.apiClients.id, client.id));
+    return {
+      kind: "client",
+      id: client.id,
+      orgId: client.orgId,
+      scopes: JSON.parse(client.scopes),
+    };
+  }
+
+  async login(email: string, password: string) {
+    const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+    if (!user || !verifyPassword(password, user.passwordHash))
+      throw new UnauthorizedException({ error: "Invalid credentials", code: "UNAUTHORIZED" });
+    if (user.disabledAt) throw new ApiError(403, "ACCOUNT_DISABLED", "account disabled");
+    return { token: await this.createSession(user.id), user: { id: user.id, email: user.email, role: user.role, orgId: user.orgId } };
+  }
+
+  private async createSession(userId: string) {
+    const token = randomBytes(32).toString("base64url");
+    await db.insert(schema.sessions).values({
+      token,
+      userId,
+      expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 7),
+      createdAt: new Date(),
+    });
+    return token;
+  }
+
+  async listOrgs(userId: string) {
+    const [me] = await db.select().from(schema.users).where(eq(schema.users.id, userId));
+    if (!me) return [];
+    const siblings = await db.select().from(schema.users).where(and(eq(schema.users.email, me.email), isNull(schema.users.disabledAt)));
+    const orgs = await db.select().from(schema.orgs);
+    return siblings.map((u) => {
+      const o = orgs.find((o) => o.id === u.orgId);
+      return { id: o!.id, name: o!.name, slug: o!.slug, plan: o!.plan, role: u.role, current: u.id === me.id };
+    });
+  }
+
+  async switchOrg(userId: string, orgId: string) {
+    const [me] = await db.select().from(schema.users).where(eq(schema.users.id, userId));
+    const [target] = await db
+      .select()
+      .from(schema.users)
+      .where(and(eq(schema.users.email, me?.email ?? ""), eq(schema.users.orgId, orgId), isNull(schema.users.disabledAt)));
+    if (!target) throw new UnauthorizedException({ error: "no membership in that org", code: "FORBIDDEN" });
+    return { token: await this.createSession(target.id), user: { id: target.id, email: target.email, role: target.role, orgId: target.orgId } };
+  }
+
+  async resolveSession(token: string): Promise<Caller | null> {
+    const [s] = await db
+      .select()
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.token, token), gt(schema.sessions.expiresAt, new Date())));
+    if (!s) return null;
+    const [user] = await db.select().from(schema.users).where(eq(schema.users.id, s.userId));
+    if (!user || user.disabledAt) return null;
+    const extra = user.extraScopes ? (JSON.parse(user.extraScopes) as string[]) : [];
+    return { kind: "user", id: user.id, orgId: user.orgId, role: user.role, email: user.email, isAdmin: user.isAdmin, scopes: scopesForRole(user.role, extra) };
+  }
+
+  async logout(token: string) {
+    await db.delete(schema.sessions).where(eq(schema.sessions.token, token));
+  }
+
+  async pruneExpired() {
+    await db.delete(schema.sessions).where(lt(schema.sessions.expiresAt, new Date()));
+  }
+}

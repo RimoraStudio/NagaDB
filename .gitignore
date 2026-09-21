@@ -1,0 +1,8 @@
+node_modules/
+dist/
+data/
+.env
+*.log
+graphify-out/
+
+agadb-data/

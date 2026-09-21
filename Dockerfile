@@ -1,0 +1,22 @@
+# ---------- build ----------
+FROM node:24-slim AS build
+WORKDIR /repo
+RUN corepack enable pnpm
+
+COPY pnpm-workspace.yaml package.json ./
+COPY packages/shared ./packages/shared
+COPY apps/api ./apps/api
+
+RUN pnpm install --frozen-lockfile=false
+RUN pnpm --filter @nagadb/shared build && pnpm --filter @nagadb/api build
+RUN pnpm --filter @nagadb/api deploy --prod /out
+
+# ---------- runtime ----------
+FROM node:24-slim
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ENV NODE_ENV=production SQLITE_PATH=/data/nagadb.db
+COPY --from=build /out .
+RUN mkdir -p /data
+EXPOSE 4100
+CMD ["node", "dist/main.js"]

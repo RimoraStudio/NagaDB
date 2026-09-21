@@ -1,0 +1,73 @@
+# NagaDB
+
+Closed-source, single-codebase Postgres control-plane SaaS. No OSS edition. Orgs, RBAC, plans, and limits are native — everything is scoped by `org_id`.
+
+pnpm monorepo:
+- `apps/api` — NestJS 11 + Drizzle ORM + libsql/SQLite registry (swap to Postgres later via Drizzle dialect change; `pg` driver already used for managed servers)
+- `apps/web` — React 19 + Vite + Tailwind v4 + TanStack Router/Query + lucide icons; Geist/JetBrains Mono via fontsource
+- `packages/shared` — zod schemas, scope names/checker (`scopeAllows`), `PLAN_LIMITS`, `ApiError`, identifier normalization (`nameKey`), ident validation
+
+## Commands
+
+- `pnpm dev` (per app: `pnpm --filter @nagadb/api dev`, `pnpm --filter @nagadb/web dev`) — api :4100, web :4101 (proxies `/v1`)
+- `pnpm --filter @nagadb/shared build` — required before api typecheck (api consumes `dist/`)
+- `npx tsc --noEmit` in `apps/api`, `npx tsc -b` in `apps/web`
+- `docker compose up` — production image; `docker compose --profile dev up postgres` — local Postgres to register against
+
+## Env
+
+- `.env` (root + `apps/api`, loaded via dotenv): `NAGADB_SECRET_KEY` (64 hex, required — AES-256-GCM for stored creds), `SESSION_SECRET`, `SQLITE_PATH`, `IMPORT_CONCURRENCY`, `NAGADB_ADMIN_KEY` (optional bootstrap key; without it one is generated and printed once)
+
+## Editions
+
+- `NAGADB_EDITION=community` runs the self-hosted OSS build: the full multi-org product minus billing. `PlanService.assertCan` is a no-op and the web hides billing nav, plan cards/badges, pricing, and trial copy (via `GET /v1/meta` → `{edition}`). Org signup, multi-org accounts, and the org switcher work normally. Default (unset) is `cloud` — behavior unchanged.
+
+## Platform admin
+
+- Instance-level role above org roles: `users.is_admin` (bool). Seed via `NAGADB_ADMIN_EMAIL` + `NAGADB_ADMIN_PASSWORD` (created at boot into the `system` org); in community, the first registered user becomes admin if none exists. `Caller.isAdmin` is set on session resolution; API-key callers are never admins.
+- Routes under `/v1/admin/*` (403 `FORBIDDEN` unless `caller.isAdmin`, audited): `overview`, `orgs` (+ `orgs/:id` detail, `orgs/:id/payments`), `users` (+ `users/:id/sessions`), `servers`, `databases`, `audit`, `payments`, `broadcast`, `system`, `PATCH settings {registrationOpen, defaultPlan, maintenance, maintenanceMessage}`.
+- `settings` table (`key`/`value`) holds `registration_open` (seeded `1`), `default_plan`, `maintenance_mode`, `maintenance_message`. `POST /v1/orgs` rejects with 403 `REGISTRATION_CLOSED` when registration is `0`. When `maintenance_mode=1` the global AuthGuard throws 503 `MAINTENANCE` for non-admin callers (`/v1/meta` exposes `maintenance` so the web can banner pre-login). `payments` table stores manual billing records (amount in cents + currency). Web: `/admin` area (orgs detail, billing, system, settings w/ broadcast + maintenance), "Admin" nav item shown only to `isAdmin` callers.
+
+## Architecture
+
+- **Auth** — global `AuthGuard`. Two callers: session token (`Bearer`, users table, scrypt) or API key (`x-api-key: ndb_…`, sha256 hash stored, prefix kept). `Caller` = `{orgId, scopes}` — user roles map to scopes in `auth.service.ts`. Roles: `owner`/`admin` = `*`, `member` = infra rw, `viewer` = ro, `billing` = billing only. Users may also carry `extra_scopes` (JSON) with per-resource grants. `@RequireScope("x")` decorator per route; `@Public()` bypasses (health, login, org signup). Resource-scoped perms: `scope@server:<id>` (params.id / body.serverId) and `scope@db:<key>` (databases controller loads the row to check). One email may belong to ≤5 orgs; `/v1/auth/orgs` + `/v1/auth/switch` drive the picker.
+- **Registry** — `apps/api/src/registry/db.ts` + `schema.ts`. Tables: orgs, users, api_clients, servers, databases, import_jobs, audit_logs. `migrate()` is bootstrap DDL (drizzle-kit for real migrations later). Timestamps are `integer mode:"timestamp"`.
+- **Engine** — `apps/api/src/engine/` — `index.ts` dispatches by `server.engine` via `engineFor(id)` (throws `FEATURE_GATED` for unimplemented engines); `postgres.ts` is the only adapter so far. Engine metadata + capability flags live in `packages/shared/src/engines.ts` (postgres/mysql/mariadb/mongodb/redis; only postgres `supported: true`). Admin conn from decrypted `admin_password_enc`; all idents validated + quoted, values parameterized. `databaseIsEmpty` gates imports.
+- **databases** — provision is resumable: `provisioning → active|failed`, `deprovisioning → deprovisioned`. Names normalized via `nameKey`; collisions get `-2` suffix. Passwords shown once (provision/rotate), stored encrypted.
+- **Plans** — `PlanService.assertCan(orgId, "servers"|"databases"|"seats"|"apiClients"|"imports")` throws `PLAN_LIMIT` 402 at mutation time. Limits in `packages/shared/src/plans.ts`. New orgs get 14-day Business trial.
+- **Imports** — `pg_dump --format=custom` | `pg_restore --no-owner --no-privileges` subprocesses, in-proc concurrency cap, target must exist + be empty, source URL used once (only host persisted), stderr scrubbed of admin password.
+- **Audit** — `AuditService.log(orgId, action, target, detail, actor)`; also logs `auth.failed` in guard.
+- **Errors** — `ApiError` + `ErrorFilter` → `{error, code}`; codes: `UNAUTHORIZED`, `FORBIDDEN`, `PLAN_LIMIT`, `DATABASE_UNAVAILABLE`, `VALIDATION_ERROR`, `database_NOT_FOUND`, `TARGET_NOT_EMPTY`, `IMPORT_IN_PROGRESS`, `NO_SERVER_CONFIGURED`, `DANGEROUS_database`.
+
+## Web
+
+- Auth token in localStorage (`ndb_token`), `api.ts` helpers (`get/post/patch/del`) auto-401→/login.
+- Sidebar has 3 states: global nav → server-scoped (`/servers/:id`, `?tab=` = databases|databases|roles|orphans) → database-scoped (`/databases/:key`, `?tab=` = overview|imports). Tab state lives in URL search params (`validateSearch`).
+- UI primitives in `components/ui.tsx`: Button/Input/Select/Field/Card/Badge/StatusDot/Table/Modal/Empty/PageHeader/Stat/SkeletonRows. Theme tokens in `index.css` `@theme`.
+- Design: dense dark dev-tool, single green accent (#3ddc84), mono for data. No gradients/AI-purple.
+
+## Security invariants
+
+- Never return `adminPasswordEnc`/`dbPasswordEnc`/`keyHash`/`passwordHash`; never log passwords or full conn strings.
+- Secrets only via env. `.env` is gitignored; `.env.example` has the shape.
+- Server delete rejected if non-deprovisioned databases remain; `pg_`/`nagadb_`-prefixed database keys refused.
+
+## graphify
+
+This repo has a persistent knowledge graph in `graphify-out/` (`graph.json`, `graph.html`, `GRAPH_REPORT.md`).
+
+- Before answering codebase/architecture questions, check `graphify-out/graph.json` first instead of re-reading every file. Use `/graphify query "<question>"`, `/graphify path A B`, or `/graphify explain X` to navigate it.
+- After making code changes, refresh the graph: run `/graphify . --update` (incremental, re-extracts only changed files). For code-only changes the update is AST-based and needs no LLM extraction.
+- If `graphify-out/` is missing, rebuild with `/graphify .`
+- Python is `python` on this machine (Windows). Run pipeline steps via script files with `if __name__ == "__main__"` guards — inline `python -c` and PowerShell quoting break, and graphify's multiprocessing requires the guard.
+
+## Not built yet
+
+Stripe billing (checkout/portal/webhook, orgs have `stripe_*` cols ready), drizzle-kit migrations, tests (Vitest + Testcontainers planned), Postgres registry dialect, email/invite flow.
+
+
+## Conventions
+
+- Person names are always rendered as Last name + First name.
+- Dates are displayed as dd/mm/yyyy or dd-mm-yyyy.
+

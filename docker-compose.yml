@@ -1,0 +1,27 @@
+services:
+  nagadb:
+    build: .
+    ports:
+      - "4100:4100"
+    environment:
+      NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY:?set in .env}
+      NAGADB_ADMIN_KEY: ${NAGADB_ADMIN_KEY:-}
+      # set to "community" for the self-hosted single-org, no-billing build
+      NAGADB_EDITION: ${NAGADB_EDITION:-cloud}
+      SQLITE_PATH: /data/nagadb.db
+      LOG_LEVEL: info
+    volumes:
+      - nagadb-data:/data
+    restart: unless-stopped
+
+  # optional: dev Postgres to register against
+  postgres:
+    image: postgres:17
+    profiles: ["dev"]
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+
+volumes:
+  nagadb-data:

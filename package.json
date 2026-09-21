@@ -1,0 +1,16 @@
+{
+  "name": "nagadb",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@10.30.3",
+  "scripts": {
+    "dev": "pnpm -r --parallel run dev",
+    "dev:api": "pnpm --filter @nagadb/api dev",
+    "dev:web": "pnpm --filter @nagadb/web dev",
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r --if-present test",
+    "db:start": "& 'C:/Program Files/PostgreSQL/18/bin/pg_ctl.exe' -D \"$env:LOCALAPPDATA/pgdata-nagadb\" -l \"$env:TEMP/pg-nagadb.log\" start",
+    "db:stop": "& 'C:/Program Files/PostgreSQL/18/bin/pg_ctl.exe' -D \"$env:LOCALAPPDATA/pgdata-nagadb\" stop"
+  }
+}

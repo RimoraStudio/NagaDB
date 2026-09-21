@@ -1,0 +1,715 @@
+import { Injectable } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { and, eq, isNull } from "drizzle-orm";
+import { ApiError, IDENT_RE, nameKey } from "@nagadb/shared";
+import { db, schema } from "../../registry/db.js";
+import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
+import { engineFor } from "../../engine/index.js";
+import { NotificationsService } from "../notifications/notifications.service.js";
+import { backupsDir, runPgDump } from "./dump.js";
+
+function connOf(s: typeof schema.servers.$inferSelect) {
+  return {
+    host: s.host,
+    port: s.port,
+    adminUser: s.adminUser,
+    adminPassword: decrypt(s.adminPasswordEnc),
+    ssl: s.ssl,
+  };
+}
+
+const pub = (t: typeof schema.databases.$inferSelect, s?: typeof schema.servers.$inferSelect) => ({
+  key: t.key,
+  serverId: t.serverId,
+  serverName: s?.name,
+  host: s?.host,
+  port: s?.port,
+  ssl: s?.ssl,
+  database: t.database,
+  user: t.dbUser,
+  status: t.status,
+  parentId: t.parentId,
+  createdAt: t.createdAt,
+});
+
+@Injectable()
+export class DatabasesService {
+  constructor(private notifications: NotificationsService) {}
+
+  private async resolveServer(orgId: string, serverId?: string) {
+    if (serverId) {
+      const [s] = await db
+        .select()
+        .from(schema.servers)
+        .where(and(eq(schema.servers.id, serverId), eq(schema.servers.orgId, orgId)));
+      if (!s) throw new ApiError(404, "VALIDATION_ERROR", "server not found");
+      return s;
+    }
+    const [s] = await db
+      .select()
+      .from(schema.servers)
+      .where(and(eq(schema.servers.orgId, orgId), eq(schema.servers.isDefault, true)));
+    if (!s) throw new ApiError(409, "NO_SERVER_CONFIGURED", "no default server configured");
+    return s;
+  }
+
+  async provision(orgId: string, key: string, serverId?: string, actorId?: string) {
+    const nk = nameKey(key);
+
+    const [existing] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.nameKey, nk)));
+    if (existing && existing.key !== key && existing.status !== "deprovisioned")
+      throw new ApiError(409, "DATABASE_EXISTS", "key normalizes to an existing database");
+
+    const reusable = existing && existing.key === key ? existing : undefined;
+    if (reusable?.status === "active") {
+      const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, existing.serverId));
+      return { statusCode: 200 as const, body: { ...pub(existing, s) } };
+    }
+
+    const server = await this.resolveServer(orgId, serverId ?? reusable?.serverId);
+    const conn = connOf(server);
+    const database = `ndb_${nk}_db`;
+    const dbUser = `ndb_${nk}_user`;
+    const password = newPassword();
+
+    let id = reusable?.id;
+    if (!reusable) {
+      id = randomUUID();
+      await db.insert(schema.databases).values({
+        id,
+        orgId,
+        key,
+        nameKey: nk,
+        serverId: server.id,
+        database,
+        dbUser,
+        dbPasswordEnc: encrypt(password),
+        status: "provisioning",
+        createdAt: new Date(),
+      });
+    } else {
+      await db
+        .update(schema.databases)
+        .set({ status: "provisioning", serverId: server.id, dbPasswordEnc: encrypt(password) })
+        .where(eq(schema.databases.id, id!));
+    }
+
+    try {
+      await engineFor(server.engine).createDatabase(conn, database).catch(async (e) => {
+        if (e instanceof ApiError && e.code === "DB_EXISTS") return;
+        throw e;
+      });
+      try {
+        await engineFor(server.engine).createRole(conn, dbUser, password);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "ROLE_EXISTS") {
+          await engineFor(server.engine).setRolePassword(conn, dbUser, password);
+        } else throw e;
+      }
+      await engineFor(server.engine).grantDb(conn, database, dbUser);
+      await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id!));
+      await this.notifications.notify(orgId, {
+        userId: actorId,
+        kind: "database.provisioned",
+        title: `Database ${key} is ready`,
+        link: `/dashboard/databases/${key}`,
+      });
+    } catch (e) {
+      await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id!));
+      await engineFor(server.engine).dropDatabase(conn, database).catch(() => {});
+      await this.notifications.notify(orgId, {
+        userId: actorId,
+        kind: "database.provision_failed",
+        title: `Provisioning ${key} failed`,
+        body: e instanceof ApiError ? e.message : undefined,
+        link: `/dashboard/databases/${key}`,
+      });
+      throw e;
+    }
+
+    return {
+      statusCode: 201 as const,
+      body: { key, host: server.host, port: server.port, database, user: dbUser, password, ssl: server.ssl },
+    };
+  }
+
+  async adopt(orgId: string, serverId: string, dbName: string) {
+    const server = await this.resolveServer(orgId, serverId);
+    const conn = connOf(server);
+
+    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(dbName) || dbName.startsWith("ndb_") || dbName.startsWith("nagadb_") || dbName.startsWith("pg_"))
+      throw new ApiError(422, "VALIDATION_ERROR", "cannot adopt this database name");
+
+    const onServer = await engineFor(server.engine).listDatabases(conn);
+    if (!onServer.some((d) => d.name === dbName)) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found on server");
+
+    const [dup] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.serverId, serverId), eq(schema.databases.database, dbName)));
+    if (dup && dup.status !== "deprovisioned") throw new ApiError(409, "DATABASE_EXISTS", "already managed");
+
+    const nk = nameKey(dbName).slice(0, 30);
+    const [keyClash] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.nameKey, nk)));
+    const key = keyClash && keyClash.status !== "deprovisioned" ? `${nk}-${serverId.slice(0, 4)}` : nk;
+    const dbUser = `ndb_${nk}_user`;
+    const password = newPassword();
+    const id = randomUUID();
+
+    await db.insert(schema.databases).values({
+      id,
+      orgId,
+      key,
+      nameKey: nk,
+      serverId,
+      database: dbName,
+      dbUser,
+      dbPasswordEnc: encrypt(password),
+      status: "provisioning",
+      createdAt: new Date(),
+    });
+
+    try {
+      try {
+        await engineFor(server.engine).createRole(conn, dbUser, password);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "ROLE_EXISTS") await engineFor(server.engine).setRolePassword(conn, dbUser, password);
+        else throw e;
+      }
+      await engineFor(server.engine).grantDb(conn, dbName, dbUser);
+      await engineFor(server.engine).grantTablePrivileges(conn, dbName, dbUser, "all");
+      await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
+    } catch (e) {
+      await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
+      throw e;
+    }
+
+    return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl };
+  }
+
+  async list(orgId: string, filter: { serverId?: string; status?: string; branches?: boolean }) {
+    const rows = await db
+      .select()
+      .from(schema.databases)
+      .where(filter.branches ? eq(schema.databases.orgId, orgId) : and(eq(schema.databases.orgId, orgId), isNull(schema.databases.parentId)));
+    const servers = await db.select().from(schema.servers).where(eq(schema.servers.orgId, orgId));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const branchCountOf = (r: (typeof rows)[number]) => {
+      let n = 0;
+      for (const c of rows) {
+        let p = c.parentId;
+        while (p) {
+          if (p === r.id) { n++; break; }
+          p = byId.get(p)?.parentId ?? null;
+        }
+      }
+      return n;
+    };
+    return rows
+      .filter((t) => (!filter.serverId || t.serverId === filter.serverId) && (!filter.status || t.status === filter.status))
+      .map((t) => ({ ...pub(t, servers.find((s) => s.id === t.serverId)), branchCount: branchCountOf(t) }));
+  }
+
+  async branches(orgId: string, key: string) {
+    const all = await db.select().from(schema.databases).where(eq(schema.databases.orgId, orgId));
+    const byId = new Map(all.map((r) => [r.id, r]));
+    const self = all.find((r) => r.key === key);
+    if (!self) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+
+    // find family root
+    let root = self;
+    while (root.parentId && byId.has(root.parentId)) root = byId.get(root.parentId)!;
+
+    // collect all descendants of root (any depth)
+    const childrenOf = new Map<string, typeof all>();
+    for (const r of all) {
+      if (!r.parentId) continue;
+      const l = childrenOf.get(r.parentId) ?? [];
+      l.push(r);
+      childrenOf.set(r.parentId, l);
+    }
+    const out: (typeof all)[number][] = [];
+    const walk = (id: string) => {
+      for (const c of childrenOf.get(id) ?? []) {
+        out.push(c);
+        walk(c.id);
+      }
+    };
+    walk(root.id);
+
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, root.serverId));
+    return out.map((t) => ({
+      ...pub(t, s),
+      parentKey: t.parentId ? byId.get(t.parentId)?.key : undefined,
+    }));
+  }
+
+  async branch(orgId: string, key: string, branchKey: string, mode: "full" | "schema" | "empty" = "full", actorId?: string) {
+    if (!["full", "schema", "empty"].includes(mode)) throw new ApiError(422, "VALIDATION_ERROR", "invalid branch mode");
+    const [parent] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!parent || parent.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [server] = await db.select().from(schema.servers).where(eq(schema.servers.id, parent.serverId));
+    const conn = connOf(server);
+
+    const nk = nameKey(branchKey).slice(0, 30);
+    const [clash] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.nameKey, nk)));
+    if (clash && clash.status !== "deprovisioned")
+      throw new ApiError(409, "DATABASE_EXISTS", "branch key normalizes to an existing database");
+
+    const database = `ndb_${nk}_db`;
+    const dbUser = `ndb_${nk}_user`;
+    const password = newPassword();
+    const id = randomUUID();
+
+    await db.insert(schema.databases).values({
+      id,
+      orgId,
+      key: branchKey,
+      nameKey: nk,
+      serverId: server.id,
+      database,
+      dbUser,
+      dbPasswordEnc: encrypt(password),
+      parentId: parent.id,
+      status: "provisioning",
+      createdAt: new Date(),
+    });
+
+    try {
+      if (mode === "empty") await engineFor(server.engine).createDatabase(conn, database);
+      else if (mode === "schema") await engineFor(server.engine).cloneSchema(conn, parent.database, database);
+      else await engineFor(server.engine).cloneDatabase(conn, parent.database, database);
+      await engineFor(server.engine).createRole(conn, dbUser, password);
+      await engineFor(server.engine).grantDb(conn, database, dbUser);
+      await engineFor(server.engine).grantTablePrivileges(conn, database, dbUser, "all");
+      await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
+    } catch (e) {
+      await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
+      await engineFor(server.engine).dropDatabase(conn, database).catch(() => {});
+      await this.notifications.notify(orgId, {
+        userId: actorId,
+        kind: "database.branch_failed",
+        title: `Branch ${branchKey} failed`,
+        body: e instanceof ApiError ? e.message : undefined,
+        link: `/dashboard/databases/${key}?tab=branches`,
+      });
+      throw e;
+    }
+
+    return { key: branchKey, host: server.host, port: server.port, database, user: dbUser, password, ssl: server.ssl };
+  }
+
+  async resetBranch(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t || t.status !== "active" || !t.parentId)
+      throw new ApiError(404, "DATABASE_NOT_FOUND", "branch not found");
+    const [parent] = await db.select().from(schema.databases).where(eq(schema.databases.id, t.parentId));
+    const [server] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (!parent || !server) throw new ApiError(500, "INTERNAL", "branch parent or server missing");
+    const conn = connOf(server);
+
+    await db.update(schema.databases).set({ status: "provisioning" }).where(eq(schema.databases.id, t.id));
+    try {
+      await engineFor(server.engine).dropDatabase(conn, t.database);
+      await engineFor(server.engine).cloneDatabase(conn, parent.database, t.database);
+      await engineFor(server.engine).grantDb(conn, t.database, t.dbUser);
+      await engineFor(server.engine).grantTablePrivileges(conn, t.database, t.dbUser, "all");
+      const extraUsers = await db
+        .select()
+        .from(schema.databaseUsers)
+        .where(eq(schema.databaseUsers.databaseId, t.id));
+      for (const u of extraUsers) {
+        await engineFor(server.engine).grantConnect(conn, t.database, u.name).catch(() => {});
+        await engineFor(server.engine)
+          .grantTablePrivileges(conn, t.database, u.name, u.level as "read" | "readwrite" | "all")
+          .catch(() => {});
+      }
+      await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, t.id));
+    } catch (e) {
+      await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, t.id));
+      throw e;
+    }
+    return { key: t.key, status: "active" };
+  }
+
+  async clear(orgId: string, key: string, mode: "all" | "data") {
+    const { t, s } = await this.getActive(orgId, key);
+    const r = await engineFor(s.engine).clearDatabase(connOf(s), t.database, t.dbUser, mode);
+    return { key: t.key, mode, ...r };
+  }
+
+  async diff(orgId: string, key: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    if (!t.parentId) throw new ApiError(422, "VALIDATION_ERROR", "database is not a branch");
+    const [parent] = await db.select().from(schema.databases).where(eq(schema.databases.id, t.parentId));
+    if (!parent) throw new ApiError(404, "DATABASE_NOT_FOUND", "parent not found");
+    const [ps] = await db.select().from(schema.servers).where(eq(schema.servers.id, parent.serverId));
+    if (!ps) throw new ApiError(500, "INTERNAL", "parent server missing");
+
+    const [branchCols, parentCols] = await Promise.all([
+      engineFor(s.engine).listColumns(connOf(s), t.database),
+      engineFor(ps.engine).listColumns(connOf(ps), parent.database),
+    ]);
+
+    type ColDef = { type: string; nullable: boolean; default: string | null };
+    const group = (cols: typeof branchCols) => {
+      const m = new Map<string, { schema: string; table: string; cols: Map<string, ColDef> }>();
+      for (const c of cols) {
+        const k = `${c.schema}.${c.table}`;
+        let e = m.get(k);
+        if (!e) m.set(k, (e = { schema: c.schema, table: c.table, cols: new Map() }));
+        e.cols.set(c.name, { type: c.type, nullable: c.nullable, default: c.default });
+      }
+      return m;
+    };
+    const bMap = group(branchCols);
+    const pMap = group(parentCols);
+
+    const addedTables = [...bMap.values()].filter((e) => !pMap.has(`${e.schema}.${e.table}`)).map((e) => ({ schema: e.schema, table: e.table }));
+    const droppedTables = [...pMap.values()].filter((e) => !bMap.has(`${e.schema}.${e.table}`)).map((e) => ({ schema: e.schema, table: e.table }));
+    const changedTables: {
+      schema: string;
+      table: string;
+      addedColumns: string[];
+      droppedColumns: string[];
+      changedColumns: { name: string; from: ColDef; to: ColDef }[];
+    }[] = [];
+    for (const [k, be] of bMap) {
+      const pe = pMap.get(k);
+      if (!pe) continue;
+      const addedColumns = [...be.cols.keys()].filter((n) => !pe.cols.has(n));
+      const droppedColumns = [...pe.cols.keys()].filter((n) => !be.cols.has(n));
+      const changedColumns = [...be.cols.keys()]
+        .filter((n) => pe.cols.has(n))
+        .map((n) => ({ name: n, from: pe.cols.get(n)!, to: be.cols.get(n)! }))
+        .filter(
+          (c) =>
+            c.from.type !== c.to.type ||
+            c.from.nullable !== c.to.nullable ||
+            (c.from.default ?? null) !== (c.to.default ?? null),
+        );
+      if (addedColumns.length || droppedColumns.length || changedColumns.length)
+        changedTables.push({ schema: be.schema, table: be.table, addedColumns, droppedColumns, changedColumns });
+    }
+    return { parentKey: parent.key, addedTables, droppedTables, changedTables };
+  }
+
+  async get(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    const out = pub(t, s);
+    if (t.parentId) {
+      const [p] = await db.select().from(schema.databases).where(eq(schema.databases.id, t.parentId));
+      let root = p;
+      while (root?.parentId) {
+        const [up] = await db.select().from(schema.databases).where(eq(schema.databases.id, root.parentId));
+        if (!up) break;
+        root = up;
+      }
+      return { ...out, parentKey: p?.key, rootKey: root?.key };
+    }
+    return out;
+  }
+
+  async deprovision(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t || t.status === "deprovisioned") return;
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    const conn = connOf(s);
+
+    await db.update(schema.databases).set({ status: "deprovisioning" }).where(eq(schema.databases.id, t.id));
+    await engineFor(s.engine).dropDatabase(conn, t.database);
+    const extraUsers = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(eq(schema.databaseUsers.databaseId, t.id));
+    for (const u of extraUsers) await engineFor(s.engine).dropRole(conn, u.name).catch(() => {});
+    await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.databaseId, t.id));
+    await engineFor(s.engine).dropRole(conn, t.dbUser);
+    await db.update(schema.databases).set({ status: "deprovisioned" }).where(eq(schema.databases.id, t.id));
+  }
+
+  async reveal(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t || t.status === "deprovisioned") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    return {
+      key: t.key,
+      host: s?.host,
+      port: s?.port,
+      database: t.database,
+      user: t.dbUser,
+      password: decrypt(t.dbPasswordEnc),
+      ssl: s?.ssl,
+    };
+  }
+
+  async rename(orgId: string, key: string, newName: string) {
+    const t = await db.query.databases.findFirst({
+      where: and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)),
+    });
+    if (!t || t.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const nk = nameKey(newName);
+    if (!nk) throw new ApiError(422, "VALIDATION_ERROR", "invalid database name");
+    if (nk === t.database) return this.get(orgId, key);
+    const dup = await db.query.databases.findFirst({
+      where: and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.serverId, t.serverId),
+        eq(schema.databases.database, nk),
+      ),
+    });
+    if (dup && dup.status !== "deprovisioned") throw new ApiError(409, "DATABASE_EXISTS", "name already in use on this server");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    await engineFor(s.engine).renameDatabase(connOf(s), t.database, nk);
+    await db.update(schema.databases).set({ database: nk }).where(eq(schema.databases.id, t.id));
+    return this.get(orgId, key);
+  }
+
+  async exportDump(orgId: string, key: string) {
+    const t = await db.query.databases.findFirst({
+      where: and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)),
+    });
+    if (!t || t.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "dump export is postgres only");
+    const pw = decrypt(s.adminPasswordEnc);
+    const url = `postgres://${encodeURIComponent(s.adminUser)}:${encodeURIComponent(pw)}@${s.host}:${s.port}/${t.database}${s.ssl === "disable" ? "" : "?sslmode=require"}`;
+    const proc = spawn("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", url]);
+    return { proc, filename: `${t.key}.dump`, password: pw };
+  }
+
+  async backup(orgId: string, key: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "backup is postgres only");
+    const file = `${t.key}-${Date.now()}.dump`;
+    await runPgDump(s, t.database, join(backupsDir(), file));
+    return { file };
+  }
+
+  async listBackups(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const dir = backupsDir();
+    const prefix = `${t.key}-`;
+    return readdirSync(dir)
+      .filter((f) => f.startsWith(prefix) && f.endsWith(".dump") && /^[\w.-]+$/.test(f))
+      .map((f) => {
+        const st = statSync(join(dir, f));
+        return { file: f, size: st.size, createdAt: st.birthtime };
+      })
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  async backupFile(orgId: string, key: string, file: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const dir = resolve(backupsDir());
+    const path = resolve(dir, file);
+    if (!/^[\w.-]+$/.test(file) || !file.startsWith(`${t.key}-`) || !path.startsWith(dir + sep))
+      throw new ApiError(422, "VALIDATION_ERROR", "invalid file name");
+    if (!existsSync(path) || !statSync(path).isFile())
+      throw new ApiError(404, "DATABASE_NOT_FOUND", "backup not found");
+    return { path, file };
+  }
+
+  async rotate(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t || t.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    const password = newPassword();
+    await engineFor(s.engine).setRolePassword(connOf(s), t.dbUser, password);
+    await db.update(schema.databases).set({ dbPasswordEnc: encrypt(password) }).where(eq(schema.databases.id, t.id));
+    return { key: t.key, user: t.dbUser, password };
+  }
+
+  private async getActive(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t || t.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    return { t, s };
+  }
+
+  async listUsers(orgId: string, key: string) {
+    const { t } = await this.getActive(orgId, key);
+    const rows = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(eq(schema.databaseUsers.databaseId, t.id));
+    return rows.map((u) => ({ id: u.id, name: u.name, level: u.level, createdAt: u.createdAt }));
+  }
+
+  async createUser(orgId: string, key: string, name: string, level: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    const uk = nameKey(name);
+    if (!uk) throw new ApiError(422, "VALIDATION_ERROR", "invalid user name");
+    if (!["read", "readwrite", "all"].includes(level))
+      throw new ApiError(422, "VALIDATION_ERROR", "level must be read, readwrite, or all");
+    const role = `ndb_${t.nameKey}_u_${uk}`;
+    const dup = await db.query.databaseUsers.findFirst({
+      where: and(eq(schema.databaseUsers.databaseId, t.id), eq(schema.databaseUsers.name, role)),
+    });
+    if (dup) throw new ApiError(409, "DATABASE_EXISTS", "a user with that name already exists");
+    const password = newPassword();
+    const conn = connOf(s);
+    try {
+      await engineFor(s.engine).createRole(conn, role, password);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "ROLE_EXISTS") {
+        await engineFor(s.engine).setRolePassword(conn, role, password);
+      } else throw e;
+    }
+    await engineFor(s.engine).grantConnect(conn, t.database, role);
+    await engineFor(s.engine).grantTablePrivileges(conn, t.database, role, level as "read" | "readwrite" | "all");
+    const id = randomUUID();
+    await db.insert(schema.databaseUsers).values({
+      id,
+      orgId,
+      databaseId: t.id,
+      name: role,
+      level,
+      passwordEnc: encrypt(password),
+      createdAt: new Date(),
+    });
+    return { id, user: role, password, host: s.host, port: s.port, database: t.database, ssl: s.ssl };
+  }
+
+  async setUserLevel(orgId: string, key: string, userId: string, level: string) {
+    if (!["read", "readwrite", "all"].includes(level))
+      throw new ApiError(422, "VALIDATION_ERROR", "level must be read, readwrite, or all");
+    const { t, s } = await this.getActive(orgId, key);
+    const [u] = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
+    if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    const conn = connOf(s);
+    await engineFor(s.engine).revokeDbPrivileges(conn, t.database, u.name);
+    await engineFor(s.engine).grantConnect(conn, t.database, u.name);
+    await engineFor(s.engine).grantTablePrivileges(conn, t.database, u.name, level as "read" | "readwrite" | "all");
+    await db.update(schema.databaseUsers).set({ level }).where(eq(schema.databaseUsers.id, u.id));
+    return { id: u.id, name: u.name, level };
+  }
+
+  async deleteUser(orgId: string, key: string, userId: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    const [u] = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
+    if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    await engineFor(s.engine).dropRole(connOf(s), u.name).catch(() => {});
+    await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.id, u.id));
+  }
+
+  async revealUser(orgId: string, key: string, userId: string) {
+    const { t } = await this.getActive(orgId, key);
+    const [u] = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
+    if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    return { user: u.name, password: decrypt(u.passwordEnc) };
+  }
+
+  async rotateUser(orgId: string, key: string, userId: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    const [u] = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
+    if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    const password = newPassword();
+    await engineFor(s.engine).setRolePassword(connOf(s), u.name, password);
+    await db.update(schema.databaseUsers).set({ passwordEnc: encrypt(password) }).where(eq(schema.databaseUsers.id, u.id));
+    return { user: u.name, password, host: s.host, port: s.port, database: t.database, ssl: s.ssl };
+  }
+
+  private async getDbUser(orgId: string, key: string, userId: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    const [u] = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
+    if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    return { t, s, u };
+  }
+
+  async getUserGrants(orgId: string, key: string, userId: string) {
+    const { t, s, u } = await this.getDbUser(orgId, key, userId);
+    const grants = await engineFor(s.engine).tableGrants(connOf(s), t.database);
+    return {
+      user: u.name,
+      tables: grants
+        .filter((g) => g.role === u.name)
+        .map((g) => ({ schema: g.schema, table: g.table, privileges: g.privileges })),
+    };
+  }
+
+  async setUserGrants(
+    orgId: string,
+    key: string,
+    userId: string,
+    input: { schema?: unknown; table?: unknown; privileges?: unknown },
+  ) {
+    const { t, s, u } = await this.getDbUser(orgId, key, userId);
+    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "server is read-only");
+    const sch = String(input.schema ?? "public");
+    const table = String(input.table ?? "");
+    if (!IDENT_RE.test(sch) || !IDENT_RE.test(table))
+      throw new ApiError(422, "VALIDATION_ERROR", "invalid schema or table name");
+    const privs = [...new Set((Array.isArray(input.privileges) ? input.privileges : []).map((p) => String(p).toUpperCase()))];
+    for (const p of privs)
+      if (!["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"].includes(p))
+        throw new ApiError(422, "VALIDATION_ERROR", `invalid privilege "${p}"`);
+    const conn = connOf(s);
+    await engineFor(s.engine).revokeTablePrivs(conn, t.database, sch, table, u.name);
+    if (privs.length) await engineFor(s.engine).grantTablePrivs(conn, t.database, sch, table, u.name, privs);
+    return { user: u.name, schema: sch, table, privileges: privs };
+  }
+}

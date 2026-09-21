@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { DATABASE_KEY_RE, IDENT_RE, nameKey, quoteIdent } from "./identifiers";
+
+describe("nameKey", () => {
+  it("lowercases and replaces dashes and spaces with underscores", () => {
+    expect(nameKey("My-DB Key")).toBe("my_db_key");
+    expect(nameKey("PROD")).toBe("prod");
+    expect(nameKey("a-b c_d")).toBe("a_b_c_d");
+  });
+});
+
+describe("DATABASE_KEY_RE", () => {
+  it("accepts valid keys", () => {
+    for (const k of ["ab", "my-db", "my_db", "a1", "x".repeat(31)]) {
+      expect(DATABASE_KEY_RE.test(k), k).toBe(true);
+    }
+  });
+
+  it("rejects invalid keys", () => {
+    for (const k of ["a", "1abc", "-abc", "ABC", "a b", "x".repeat(32), "a.b"]) {
+      expect(DATABASE_KEY_RE.test(k), k).toBe(false);
+    }
+  });
+});
+
+describe("IDENT_RE", () => {
+  it("accepts postgres-safe identifiers", () => {
+    for (const id of ["a", "_x", "my_db1", "a".repeat(63)]) {
+      expect(IDENT_RE.test(id), id).toBe(true);
+    }
+  });
+
+  it("rejects unsafe identifiers", () => {
+    for (const id of ["1a", "a-b", "a b", "A", "", "a".repeat(64), 'a"b']) {
+      expect(IDENT_RE.test(id), id).toBe(false);
+    }
+  });
+});
+
+describe("quoteIdent", () => {
+  it("quotes a valid identifier", () => {
+    expect(quoteIdent("my_db")).toBe('"my_db"');
+  });
+
+  it("throws on invalid identifiers", () => {
+    expect(() => quoteIdent('x"; DROP TABLE users; --')).toThrow(/invalid identifier/);
+    expect(() => quoteIdent("1abc")).toThrow();
+  });
+});
