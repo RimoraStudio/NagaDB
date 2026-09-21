@@ -29,6 +29,20 @@ limits.
 
 Think of it as a self-hostable Neon-style control plane, minus the hosting.
 
+## Supported engines
+
+| Engine | Status | Databases | Roles | Tables | Extensions | Activity | Imports |
+|---|---|---|---|---|---|---|---|
+| PostgreSQL | ✅ Supported | ✓ | ✓ | ✓ | ✓ | ✓ | `pg_dump` |
+| MySQL | ✅ Supported | ✓ | ✓ | ✓ | — | ✓ | `mysqldump` |
+| MariaDB | ✅ Supported | ✓ | ✓ | ✓ | — | ✓ | `mysqldump` |
+| MongoDB | ⏳ Planned | ✓ | ✓ | ✓ | — | ✓ | `mongodump` |
+| Redis / Valkey | ⏳ Planned | ✓ | ✓ | — | — | ✓ | — |
+| ClickHouse | ⏳ Planned | — | — | — | — | — | — |
+
+Capabilities are declared per engine in `packages/shared/src/engines.ts`; the API
+returns `FEATURE_GATED` for anything an adapter doesn't implement yet.
+
 ## Features
 
 ### Servers
