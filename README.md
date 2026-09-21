@@ -38,10 +38,14 @@ Think of it as a self-hostable Neon-style control plane, minus the hosting.
 | MariaDB | ✅ Supported | ✓ | ✓ | ✓ | — | ✓ | `mysqldump` |
 | MongoDB | ⏳ Planned | ✓ | ✓ | ✓ | — | ✓ | `mongodump` |
 | Redis / Valkey | ⏳ Planned | ✓ | ✓ | — | — | ✓ | — |
-| ClickHouse | ⏳ Planned | — | — | — | — | — | — |
+| Cassandra / ScyllaDB | ⏳ Planned | keyspaces | roles | ✓ | — | ✓ | `cqlsh COPY` |
+| ClickHouse | ⏳ Planned | ✓ | ✓ | ✓ | — | ✓ | `clickhouse-client` |
+| CockroachDB / Yugabyte | 🔌 Wire-compatible | Uses the PostgreSQL adapter over the PG wire protocol | | | | | |
 
 Capabilities are declared per engine in `packages/shared/src/engines.ts`; the API
-returns `FEATURE_GATED` for anything an adapter doesn't implement yet.
+returns `FEATURE_GATED` for anything an adapter doesn't implement yet. New engines
+land as a single file in `apps/api/src/engine/` implementing the adapter surface
+(`serverInfo`, `serverStats`, `dbStats`, provision/roles/tables/ops).
 
 ## Features
 
@@ -231,7 +235,7 @@ packages/
 - Backups & scheduled jobs
 - Drizzle migrations + Postgres registry dialect
 - Email/invite flow, SSO (OIDC on business+), webhooks
-- MongoDB, Redis/Valkey, ClickHouse adapters
+- MongoDB, Redis/Valkey, Cassandra/ScyllaDB, ClickHouse adapters (single-file per engine)
 - Vitest + Testcontainers suite
 
 ## License
