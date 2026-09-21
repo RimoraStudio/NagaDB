@@ -5,14 +5,14 @@
 <h1 align="center">NagaDB</h1>
 
 <p align="center">
-  A multi-tenant control plane for PostgreSQL. Register servers, provision isolated<br/>
+  A multi-tenant control plane for your databases. Register servers, provision isolated<br/>
   databases, branch, import, monitor, and operate — from one dashboard or one API.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/stack-NestJS%20%2B%20React-informational" />
   <img src="https://img.shields.io/badge/orm-Drizzle-blue" />
-  <img src="https://img.shields.io/badge/engine-PostgreSQL-336791" />
+  <img src="https://img.shields.io/badge/engines-PostgreSQL%20%C2%B7%20MySQL%20%C2%B7%20MariaDB-336791" />
   <img src="https://img.shields.io/badge/license-proprietary-lightgrey" />
 </p>
 
@@ -20,18 +20,19 @@
 
 ## What is NagaDB?
 
-NagaDB is a database operations layer that sits in front of your PostgreSQL servers. It
-does not host databases itself — you register existing servers, and NagaDB handles
-provisioning, access control, branching, imports, monitoring, and lifecycle management
-on top of them. Everything is multi-tenant: resources are scoped to an organization with
-role-based access control and per-plan limits.
+NagaDB is a database operations layer that sits in front of your database servers. It
+does not host databases itself — you register existing PostgreSQL, MySQL, or MariaDB
+servers, and NagaDB handles provisioning, access control, branching, imports,
+monitoring, and lifecycle management on top of them. Everything is multi-tenant:
+resources are scoped to an organization with role-based access control and per-plan
+limits.
 
 Think of it as a self-hostable Neon-style control plane, minus the hosting.
 
 ## Features
 
 ### Servers
-- Register any reachable PostgreSQL server (connection string or fields, SSL modes)
+- Register any reachable PostgreSQL, MySQL, or MariaDB server (connection string or fields, SSL modes)
 - Live fleet health: status probes, version, uptime, connection utilization
 - Live charts — connections, commits/s, CPU, memory (agentless, via `pg_stat_*`)
 - 7-day activity heatmap (day × hour) sampled every minute
@@ -51,7 +52,7 @@ Think of it as a self-hostable Neon-style control plane, minus the hosting.
   all behind type-to-confirm gates
 
 ### Imports
-- `pg_dump`/`pg_restore` pipeline against external sources, resumable job tracking
+- `pg_dump`/`pg_restore` and `mysqldump` pipelines against external sources, resumable job tracking
 - File uploads (CSV/JSON/custom dump) into a target database
 - Per-plan concurrency limits, target-emptiness checks, credential scrubbing
 
@@ -67,21 +68,22 @@ Think of it as a self-hostable Neon-style control plane, minus the hosting.
 ## Architecture
 
 ```
-┌─────────────┐      ┌──────────────────────────────────────┐      ┌──────────────┐
-│   apps/web  │─────▶│               apps/api               │─────▶│   Managed    │
-│ React 19    │ /v1  │  NestJS 11 · AuthGuard · Drizzle     │  SQL │  PostgreSQL  │
-│ TanStack    │      │                                      │      │  servers     │
-└─────────────┘      │  Registry (SQLite via libsql):       │      └──────────────┘
-                     │  orgs, users, api_clients, servers,  │
-                     │  databases, db_metrics, audit_logs…  │
+┌─────────────┐      ┌──────────────────────────────────────┐      ┌────────────────┐
+│   apps/web  │─────▶│               apps/api               │─────▶│ Managed        │
+│ React 19    │ /v1  │  NestJS 11 · AuthGuard · Drizzle     │  SQL │ database       │
+│ TanStack    │      │                                      │      │ servers        │
+└─────────────┘      │  Registry (SQLite via libsql):       │      │ PG · MySQL ·   │
+                     │  orgs, users, api_clients, servers,  │      │ MariaDB        │
+                     │  databases, db_metrics, audit_logs…  │      └────────────────┘
                      └──────────────────────────────────────┘
 ```
 
 - **Registry** — SQLite (libsql) via Drizzle ORM; bootstrap DDL in `registry/db.ts`,
   drizzle-kit for real migrations. Swappable to Postgres via dialect change.
-- **Engine** — `apps/api/src/engine/postgres.ts` is the adapter surface
-  (provision, stats, ops, schemas, roles). Engine metadata/capabilities live in
-  `packages/shared/src/engines.ts`; only `postgres` is `supported: true` today.
+- **Engine** — `apps/api/src/engine/` holds one adapter per engine
+  (`postgres.ts`, `mysql.ts` covering MySQL + MariaDB). `engineFor()` dispatches by
+  `server.engine` and throws `FEATURE_GATED` for unimplemented engines. Engine
+  metadata/capabilities live in `packages/shared/src/engines.ts`.
 - **Auth** — global guard with two caller types: session bearer tokens (users) and
   API keys. `Caller = { orgId, scopes }`; `@RequireScope()` + `scopeAllows` enforce
   global and resource-scoped permissions. Secrets are AES-256-GCM encrypted at rest.
@@ -94,7 +96,7 @@ Think of it as a self-hostable Neon-style control plane, minus the hosting.
 ### Prerequisites
 
 - Node 20+, pnpm 10+
-- A PostgreSQL server to register (Docker dev profile provided)
+- A PostgreSQL or MySQL/MariaDB server to register (Docker dev profile provided)
 
 ### Development
 
@@ -178,7 +180,7 @@ packages/
 - Backups & scheduled jobs
 - Drizzle migrations + Postgres registry dialect
 - Email/invite flow, SSO (OIDC on business+), webhooks
-- MySQL/MariaDB, MongoDB, Redis/Valkey, ClickHouse adapters
+- MongoDB, Redis/Valkey, ClickHouse adapters
 - Vitest + Testcontainers suite
 
 ## License
