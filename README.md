@@ -168,6 +168,43 @@ All routes are under `/v1`, authenticated by `Authorization: Bearer <session>` o
 | Org | `GET /org`, `GET/POST /users`, `GET/POST /apiclients`, `GET /audit-logs` |
 | Ops | `GET /servers/:id/ops`, `POST /servers/:id/ops/:op` (safe = `databases:read`, dangerous = `databases:write`) |
 
+### Quick example
+
+```bash
+# register a server
+curl -X POST http://localhost:4100/v1/servers \
+  -H "x-api-key: $NAGADB_KEY" -H "content-type: application/json" \
+  -d '{"name":"prod-pg","engine":"postgres","connString":"postgres://admin:pw@db.internal:5432/postgres?sslmode=require"}'
+
+# provision an isolated database + role
+curl -X POST http://localhost:4100/v1/databases \
+  -H "x-api-key: $NAGADB_KEY" -H "content-type: application/json" \
+  -d '{"key":"billing","serverId":"<server-id>"}'
+# → { "key": "billing", "database": "ndb_billing", "user": "ndb_billing", "password": "…" }
+
+# branch it
+curl -X POST http://localhost:4100/v1/databases/billing/branches \
+  -H "x-api-key: $NAGADB_KEY" -H "content-type: application/json" \
+  -d '{"key":"billing-dev","mode":"full"}'
+```
+
+## Tech stack
+
+| Layer | Tech |
+|---|---|
+| API | NestJS 11, Drizzle ORM, libsql/SQLite registry, `pg`/`mysql2` drivers |
+| Web | React 19, Vite, TanStack Router + Query, Tailwind v4, Radix/shadcn primitives, lucide |
+| Shared | zod, scope checker, plan limits, engine metadata |
+| Jobs | `pg_dump`/`pg_restore`/`mysqldump` subprocess runner, in-proc metrics sampler + janitor |
+| Ops | Docker single-image deploy, docker-compose dev profile |
+
+## Docs
+
+- [`NagaDB - Control Plane/spec.md`](./NagaDB%20-%20Control%20Plane/spec.md) — product & API specification
+- [`NagaDB - Control Plane/product.md`](./NagaDB%20-%20Control%20Plane/product.md) — product positioning
+- [`FEATURES.md`](./FEATURES.md) — feature checklist
+- [`AGENTS.md`](./AGENTS.md) — architecture invariants for contributors/agents
+
 ## Project layout
 
 ```
