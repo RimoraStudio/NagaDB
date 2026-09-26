@@ -52,8 +52,8 @@ docker run -d --name nagadb \
 ## Configuration
 
 All configuration is via environment variables — see `.env.example` for the full
-list. Essentials: `NAGADB_SECRET_KEY` (required), `NAGADB_EDITION=community`,
-optional `BAKONG_*` for KHQR checkout and `BACKUP_OFFLOAD_CMD` for offsite backups.
+list. Essentials: `NAGADB_SECRET_KEY` (auto-generated if unset), `NAGADB_EDITION=community`,
+optional `BACKUP_OFFLOAD_CMD` for offsite backups.
 
 ## Support & license
 
