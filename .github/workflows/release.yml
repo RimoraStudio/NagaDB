@@ -48,10 +48,11 @@ jobs:
           GH_TOKEN: ${{ secrets.PUBLIC_REPO_PAT }}
         run: |
           git clone --depth 1 https://x-access-token:${GH_TOKEN}@github.com/${PUBLIC_REPO}.git public
-          cp release/docker-compose.yml release/.env.example release/README.md public/
+          rm -f public/docker-compose.yml
+          cp release/docker-compose.yaml release/.env.example release/README.md public/
           mkdir -p public/docs
           cp apps/web/public/logo.png public/docs/logo.png
-          sed -i "s/:latest/:${GITHUB_REF_NAME}/" public/docker-compose.yml
+          sed -i "s/:latest/:${GITHUB_REF_NAME}/" public/docker-compose.yaml
           cd public
           git config user.name "NagaDB Release Bot"
           git config user.email "release@rimora.studio"
@@ -67,4 +68,4 @@ jobs:
             --repo "${PUBLIC_REPO}" \
             --title "NagaDB ${GITHUB_REF_NAME}" \
             --generate-notes \
-            release/docker-compose.yml
+            release/docker-compose.yaml
