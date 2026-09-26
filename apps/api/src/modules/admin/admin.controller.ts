@@ -14,6 +14,7 @@ import { AuditService } from "../audit/audit.service.js";
 import { ServersService } from "../servers/servers.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { RequireScope } from "../auth/scopes.decorator.js";
+import { activatePayment, paymentStatus } from "../billing/billing.service.js";
 import { Public } from "../auth/public.decorator.js";
 import { EDITION } from "../../common/edition.js";
 
@@ -327,6 +328,8 @@ export class AdminController {
         currency: p.currency,
         method: p.method,
         periodEndsAt: p.periodEndsAt,
+        status: paymentStatus(p),
+        plan: p.plan,
         note: p.note,
         createdAt: p.createdAt,
       })),
@@ -478,9 +481,30 @@ export class AdminController {
       currency: p.currency,
       method: p.method,
       periodEndsAt: p.periodEndsAt,
+      status: paymentStatus(p),
+      plan: p.plan,
       note: p.note,
       createdAt: p.createdAt,
     }));
+  }
+
+  @Post("admin/payments/:id/confirm")
+  async confirmPayment(@Req() req: Request, @Param("id") id: string) {
+    requireAdmin(req);
+    const [payment] = await db.select().from(schema.payments).where(eq(schema.payments.id, id));
+    if (!payment) throw new ApiError(404, "VALIDATION_ERROR", "payment not found");
+    if (paymentStatus(payment) !== "pending")
+      return { ok: true, status: paymentStatus(payment) };
+    const actor = `user:${req.caller!.id}`;
+    const periodEndsAt = await activatePayment(payment, this.notifications, this.audit, actor);
+    await this.audit.log(
+      req.caller!.orgId,
+      "admin.payment.confirm",
+      `payment:${id}`,
+      { orgId: payment.orgId, plan: payment.plan, amount: payment.amount, currency: payment.currency },
+      actor,
+    );
+    return { ok: true, status: "paid", periodEndsAt };
   }
 
   @Patch("admin/payments/:id")
@@ -557,6 +581,7 @@ export class AdminController {
     const pick = (rows: { orgId: string; n: number }[], id: string) => rows.find((r) => r.orgId === id)?.n ?? 0;
     const paidUntil = new Map<string, Date>();
     for (const p of payments) {
+      if (paymentStatus(p) !== "paid") continue;
       const cur = paidUntil.get(p.orgId);
       if (!cur || p.periodEndsAt > cur) paidUntil.set(p.orgId, p.periodEndsAt);
     }

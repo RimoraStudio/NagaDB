@@ -10,6 +10,11 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL,
   auditRetentionDays: Number(process.env.AUDIT_RETENTION_DAYS ?? 90),
   importConcurrency: Number(process.env.IMPORT_CONCURRENCY ?? 2),
+  backupOffloadCmd: process.env.BACKUP_OFFLOAD_CMD, // shell template with {file}, e.g. "rclone copy {file} r2:nagadb"
   logLevel: process.env.LOG_LEVEL ?? "info",
   sessionSecret: process.env.SESSION_SECRET ?? process.env.NAGADB_SECRET_KEY,
+  bakongAccountId: process.env.BAKONG_ACCOUNT_ID,
+  bakongMerchantName: process.env.BAKONG_MERCHANT_NAME ?? "NAGADB",
+  bakongToken: process.env.BAKONG_TOKEN,
+  bakongAccountType: process.env.BAKONG_ACCOUNT_TYPE ?? "individual",
 };

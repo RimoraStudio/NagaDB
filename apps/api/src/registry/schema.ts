@@ -149,10 +149,28 @@ export const jobs = sqliteTable("jobs", {
     .notNull()
     .references(() => servers.id),
   database: text("database").notNull(),
-  kind: text("kind").notNull(), // vacuum | analyze | vacuum_analyze
+  kind: text("kind").notNull(), // vacuum | analyze | vacuum_analyze | backup
   intervalMin: integer("interval_min").notNull(),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  keepLast: integer("keep_last").notNull().default(5), // backup: keep newest N dumps
+  retentionDays: integer("retention_days").notNull().default(30), // backup: drop dumps older than N days
   lastRunAt: integer("last_run_at", { mode: "timestamp" }),
+  lastStatus: text("last_status"), // ok | failed
+  lastError: text("last_error"),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+});
+
+export const backups = sqliteTable("backups", {
+  id: text("id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  serverId: text("server_id").notNull(),
+  database: text("database").notNull(), // physical name on the server
+  file: text("file").notNull(),
+  sizeBytes: integer("size_bytes"),
+  status: text("status").notNull().default("running"), // running | done | failed
+  error: text("error"),
+  jobId: text("job_id"), // set for scheduled runs
+  createdBy: text("created_by"),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
 });
 
@@ -255,6 +273,10 @@ export const payments = sqliteTable("payments", {
   currency: text("currency").notNull(),
   method: text("method").notNull(),
   periodEndsAt: integer("period_ends_at", { mode: "timestamp" }).notNull(),
+  status: text("status").notNull().default("paid"), // pending | paid | expired
+  plan: text("plan"),
+  qrMd5: text("qr_md5"),
+  expiresAt: integer("expires_at", { mode: "timestamp" }),
   note: text("note"),
   createdBy: text("created_by"),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),

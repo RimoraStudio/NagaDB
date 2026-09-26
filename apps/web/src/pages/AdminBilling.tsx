@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { BadgeDollarSign, Pencil, Plus, Trash2 } from "lucide-react";
+import { BadgeDollarSign, CheckCircle2, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { del, get, patch, post } from "../api";
 import { Badge, Button, Card, Confirm, Field, Input, Modal, PageHeader, Select, SkeletonRows, Stat, Table } from "../components/ui";
@@ -282,6 +282,32 @@ export function SubscribeModal({
   );
 }
 
+const PAYMENT_TONE: Record<string, "ok" | "warn" | "neutral"> = { paid: "ok", pending: "warn", expired: "neutral" };
+
+export function ConfirmPaymentButton({ payment, onDone }: { payment: any; onDone: () => void }) {
+  const confirm = useMutation({
+    mutationFn: () => post(`/v1/admin/payments/${payment.id}/confirm`),
+    onSuccess: () => {
+      toast.success("Payment confirmed");
+      onDone();
+    },
+    onError: (e: any) => toast.error(e.message ?? "Request failed", { description: e.code }),
+  });
+  return (
+    <Confirm
+      trigger={
+        <Button variant="ghost" className="px-1.5" aria-label="Confirm payment" title="Confirm payment">
+          <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
+        </Button>
+      }
+      title="Confirm payment?"
+      desc={`Marks ${fmtAmount(payment)} (${payment.plan ?? "no plan"}) as paid and activates the org's plan.`}
+      confirmLabel="Confirm"
+      onConfirm={() => confirm.mutate()}
+    />
+  );
+}
+
 export function AdminBillingPage() {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["admin-billing"], queryFn: () => get("/v1/admin/billing") });
@@ -392,7 +418,7 @@ export function AdminBillingPage() {
         ) : payments.length === 0 ? (
           <div className="text-[12.5px] text-faint">No payments recorded.</div>
         ) : (
-          <Table head={["Organization", "Amount", "Method", "Period ends", "Note", "Recorded", ""]}>
+          <Table head={["Organization", "Amount", "Method", "Status", "Period ends", "Note", "Recorded", ""]}>
             {payments.map((p: any) => (
               <tr key={p.id} className="border-t border-border/60">
                 <td className="px-3 py-2 font-medium text-text">
@@ -402,11 +428,15 @@ export function AdminBillingPage() {
                 </td>
                 <td className="px-3 py-2 font-mono text-[12.5px] text-text">{fmtAmount(p)}</td>
                 <td className="px-3 py-2 font-mono text-[12px] text-muted">{p.method}</td>
+                <td className="px-3 py-2">
+                  <Badge tone={PAYMENT_TONE[p.status] ?? "neutral"}>{p.status ?? "paid"}</Badge>
+                </td>
                 <td className="px-3 py-2 text-[12px] text-muted">{fmtDate(p.periodEndsAt)}</td>
                 <td className="max-w-40 truncate px-3 py-2 text-[12px] text-faint">{p.note ?? "—"}</td>
                 <td className="px-3 py-2 text-[12px] text-faint">{fmtDate(p.createdAt)}</td>
                 <td className="px-3 py-2">
                   <div className="flex justify-end gap-1">
+                    {p.status === "pending" && <ConfirmPaymentButton payment={p} onDone={invalidate} />}
                     <Button
                       variant="ghost"
                       className="px-1.5"

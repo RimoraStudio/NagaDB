@@ -263,7 +263,11 @@ export class DatabasesController {
   async backup(@Req() req: Request, @Param("key") key: string) {
     const t = await this.databases.get(req.caller!.orgId, key);
     requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
-    const r = await this.databases.backup(req.caller!.orgId, key);
+    const r = await this.databases.backup(
+      req.caller!.orgId,
+      key,
+      req.caller!.kind === "user" ? req.caller!.id : undefined,
+    );
     await this.audit.log(req.caller!.orgId, "database.backup", key, { file: r.file }, actor(req));
     return r;
   }
@@ -296,9 +300,19 @@ export class DatabasesController {
   async createJob(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
     const t = await this.databases.get(req.caller!.orgId, key);
     requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
-    const b = (body ?? {}) as { kind?: unknown; intervalMin?: unknown; enabled?: unknown };
+    const b = (body ?? {}) as { kind?: unknown; intervalMin?: unknown; enabled?: unknown; keepLast?: unknown; retentionDays?: unknown };
     const r = await this.jobs.create(req.caller!.orgId, t.serverId, t.database, b);
     await this.audit.log(req.caller!.orgId, "job.create", key, { kind: b.kind, intervalMin: b.intervalMin }, actor(req));
+    return r;
+  }
+
+  @Patch(":key/jobs/:jobId")
+  async updateJob(@Req() req: Request, @Param("key") key: string, @Param("jobId") jobId: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const b = (body ?? {}) as { intervalMin?: unknown; enabled?: unknown; keepLast?: unknown; retentionDays?: unknown };
+    const r = await this.jobs.update(req.caller!.orgId, t.serverId, t.database, jobId, b);
+    await this.audit.log(req.caller!.orgId, "job.update", key, { jobId }, actor(req));
     return r;
   }
 

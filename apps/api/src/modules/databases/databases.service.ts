@@ -4,12 +4,12 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq, isNull } from "drizzle-orm";
-import { ApiError, IDENT_RE, nameKey } from "@nagadb/shared";
+import { ApiError, DATABASE_KEY_RE, IDENT_RE, nameKey } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
-import { backupsDir, runPgDump } from "./dump.js";
+import { backupsDir, performBackup, runPgRestore } from "./dump.js";
 
 function connOf(s: typeof schema.servers.$inferSelect) {
   return {
@@ -510,12 +510,18 @@ export class DatabasesService {
     return { proc, filename: `${t.key}.dump`, password: pw };
   }
 
-  async backup(orgId: string, key: string) {
+  async backup(orgId: string, key: string, actorId?: string) {
     const { t, s } = await this.getActive(orgId, key);
     if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "backup is postgres only");
-    const file = `${t.key}-${Date.now()}.dump`;
-    await runPgDump(s, t.database, join(backupsDir(), file));
-    return { file };
+    const r = await performBackup({ orgId, server: s, database: t.database, key: t.key, createdBy: actorId });
+    if (r.offloadError)
+      await this.notifications.notify(orgId, {
+        kind: "backup",
+        title: `Backup offload failed: ${t.key}`,
+        body: r.offloadError.slice(0, 300),
+        link: `/dashboard/databases/${t.key}?tab=backups`,
+      });
+    return { id: r.id, file: r.file, sizeBytes: r.sizeBytes, status: "done" as const, offloadError: r.offloadError };
   }
 
   async listBackups(orgId: string, key: string) {
@@ -524,15 +530,99 @@ export class DatabasesService {
       .from(schema.databases)
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
     if (!t) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const rows = await db
+      .select()
+      .from(schema.backups)
+      .where(and(eq(schema.backups.orgId, orgId), eq(schema.backups.serverId, t.serverId), eq(schema.backups.database, t.database)));
+    const tracked = new Set(rows.map((r) => r.file));
     const dir = backupsDir();
     const prefix = `${t.key}-`;
-    return readdirSync(dir)
-      .filter((f) => f.startsWith(prefix) && f.endsWith(".dump") && /^[\w.-]+$/.test(f))
+    const legacy = readdirSync(dir)
+      .filter((f) => f.startsWith(prefix) && f.endsWith(".dump") && /^[\w.-]+$/.test(f) && !tracked.has(f))
       .map((f) => {
         const st = statSync(join(dir, f));
-        return { file: f, size: st.size, createdAt: st.birthtime };
-      })
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        return { id: null, file: f, sizeBytes: st.size, status: "done", error: null, createdAt: st.birthtime };
+      });
+    return [
+      ...rows.map((r) => ({ id: r.id, file: r.file, sizeBytes: r.sizeBytes, status: r.status, error: r.error, createdAt: r.createdAt })),
+      ...legacy,
+    ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async findManaged(orgId: string, serverId: string, database: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.serverId, serverId), eq(schema.databases.database, database)));
+    return t;
+  }
+
+  async restoreBackup(
+    orgId: string,
+    serverId: string,
+    database: string,
+    backupId: string,
+    input: { targetKey?: string; newDatabase?: boolean; actorId?: string },
+  ) {
+    const [s] = await db
+      .select()
+      .from(schema.servers)
+      .where(and(eq(schema.servers.id, serverId), eq(schema.servers.orgId, orgId)));
+    if (!s) throw new ApiError(404, "VALIDATION_ERROR", "server not found");
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "restore is postgres only");
+    const [b] = await db
+      .select()
+      .from(schema.backups)
+      .where(and(eq(schema.backups.id, backupId), eq(schema.backups.orgId, orgId), eq(schema.backups.serverId, serverId), eq(schema.backups.database, database)));
+    if (!b || b.status !== "done") throw new ApiError(404, "DATABASE_NOT_FOUND", "backup not found");
+    const dir = resolve(backupsDir());
+    const path = resolve(dir, b.file);
+    if (!/^[\w.-]+$/.test(b.file) || !path.startsWith(dir + sep) || !existsSync(path) || !statSync(path).isFile())
+      throw new ApiError(404, "DATABASE_NOT_FOUND", "backup file missing");
+
+    let targetKey = input.targetKey?.trim();
+    if (!targetKey) {
+      if (!input.newDatabase) throw new ApiError(422, "VALIDATION_ERROR", "targetKey or newDatabase required");
+      const src = await this.findManaged(orgId, serverId, database);
+      const base = (src?.key ?? nameKey(database)).replace(/[^a-z0-9_-]/g, "").slice(0, 20) || "restored";
+      targetKey = `${base}-r${Date.now().toString(36)}`;
+    }
+    if (!DATABASE_KEY_RE.test(targetKey)) throw new ApiError(422, "VALIDATION_ERROR", "invalid target key");
+
+    const prov = await this.provision(orgId, targetKey, serverId, input.actorId);
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, targetKey)));
+    if (!t || t.status !== "active") throw new ApiError(500, "INTERNAL", "target database is not active");
+
+    const empty = await engineFor(s.engine).databaseIsEmpty(connOf(s), t.database);
+    if (!empty) throw new ApiError(422, "TARGET_NOT_EMPTY", "target database already has user tables");
+
+    try {
+      await runPgRestore(s, t.database, path);
+    } catch (e) {
+      await this.notifications.notify(orgId, {
+        userId: input.actorId,
+        kind: "backup",
+        title: `Restore failed: ${targetKey}`,
+        body: e instanceof ApiError ? e.message : undefined,
+        link: `/dashboard/databases/${targetKey}?tab=backups`,
+      });
+      throw e;
+    }
+    await this.notifications.notify(orgId, {
+      userId: input.actorId,
+      kind: "backup",
+      title: `Restored ${database} to ${targetKey}`,
+      link: `/dashboard/databases/${targetKey}`,
+    });
+    return {
+      key: t.key,
+      database: t.database,
+      restoredFrom: b.file,
+      password: prov.statusCode === 201 ? (prov.body as { password?: string }).password : undefined,
+    };
   }
 
   async backupFile(orgId: string, key: string, file: string) {

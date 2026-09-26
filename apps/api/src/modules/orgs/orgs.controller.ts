@@ -1,12 +1,13 @@
 import { Body, Controller, Get, Post, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { randomUUID } from "node:crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { ApiError, createOrgSchema, PLAN_LIMITS, PLAN_PRICES, type Plan } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { hashPassword } from "../../common/crypto.js";
 import { isCommunity } from "../../common/edition.js";
 import { PlanService, planLimits } from "../plans/plan.service.js";
+import { BillingService } from "../billing/billing.service.js";
 import { Public } from "../auth/public.decorator.js";
 import { RequireScope } from "../auth/scopes.decorator.js";
 
@@ -14,7 +15,10 @@ const MAX_ORGS_PER_ACCOUNT = 5;
 
 @Controller("v1")
 export class OrgsController {
-  constructor(private plans: PlanService) {}
+  constructor(
+    private plans: PlanService,
+    private billingSvc: BillingService,
+  ) {}
 
   /** signup — public, or create-another-org for a logged-in user (same email + password reused) */
   @Post("orgs")
@@ -84,7 +88,7 @@ export class OrgsController {
     const [lastPayment] = await db
       .select({ until: schema.payments.periodEndsAt })
       .from(schema.payments)
-      .where(eq(schema.payments.orgId, org.id))
+      .where(and(eq(schema.payments.orgId, org.id), eq(schema.payments.status, "paid")))
       .orderBy(desc(schema.payments.periodEndsAt))
       .limit(1);
     return {
@@ -94,6 +98,7 @@ export class OrgsController {
       price: PLAN_PRICES[effectivePlan],
       trialEndsAt: org.trialEndsAt,
       paidUntil: lastPayment?.until ?? null,
+      pendingCheckout: await this.billingSvc.pendingCheckout(org.id),
       stripeConnected: !!org.stripeCustomerId,
       stripeSubscription: !!org.stripeSubscriptionId,
       createdAt: org.createdAt,

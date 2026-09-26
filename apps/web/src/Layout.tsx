@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
+  Archive,
   ArrowLeft,
   Database,
   FileStack,
@@ -88,6 +89,7 @@ const SERVER_NAV = [
 const DB_NAV = [
   { tab: "overview", label: "Overview", icon: Database },
   { tab: "branches", label: "Branches", icon: GitBranch },
+  { tab: "backups", label: "Backups", icon: Archive },
   { tab: "tables", label: "Tables", icon: Table2 },
   { tab: "schemas", label: "Schemas", icon: Layers },
   { tab: "sql", label: "SQL", icon: Terminal },

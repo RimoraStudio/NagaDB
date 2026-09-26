@@ -3,6 +3,7 @@ import type { Request } from "express";
 import { ApiError, createServerSchema, createRawDatabaseSchema, createDbUserSchema, scopeAllows } from "@nagadb/shared";
 import { RequireScope } from "../auth/scopes.decorator.js";
 import { ServersService } from "./servers.service.js";
+import { DatabasesService } from "../databases/databases.service.js";
 import { MetricsService } from "./metrics.service.js";
 import { PlanService } from "../plans/plan.service.js";
 import { AuditService } from "../audit/audit.service.js";
@@ -14,6 +15,7 @@ export class ServersController {
     private metrics: MetricsService,
     private plans: PlanService,
     private audit: AuditService,
+    private databasesSvc: DatabasesService,
   ) {}
 
   @Post()
@@ -116,6 +118,35 @@ export class ServersController {
     await this.servers.dropDatabase(req.caller!.orgId, id, name);
     await this.audit.log(req.caller!.orgId, "database.drop", name, { serverId: id }, actor(req));
     return { ok: true };
+  }
+
+  @Post(":id/databases/:name/backups/:backupId/restore")
+  async restoreBackup(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Param("name") name: string,
+    @Param("backupId") backupId: string,
+    @Body() body: unknown,
+  ) {
+    const managed = await this.databasesSvc.findManaged(req.caller!.orgId, id, name);
+    if (!scopeAllows(req.caller!.scopes, "databases:write", { serverId: id, dbKey: managed?.key }))
+      throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
+    await this.plans.assertCan(req.caller!.orgId, "databases");
+    const b = (body ?? {}) as { targetKey?: unknown; key?: unknown; newDatabase?: unknown };
+    const r = await this.databasesSvc.restoreBackup(req.caller!.orgId, id, name, backupId, {
+      targetKey:
+        typeof b.targetKey === "string" ? b.targetKey : typeof b.key === "string" ? b.key : undefined,
+      newDatabase: b.newDatabase === true,
+      actorId: req.caller!.kind === "user" ? req.caller!.id : undefined,
+    });
+    await this.audit.log(
+      req.caller!.orgId,
+      "database.restore",
+      name,
+      { serverId: id, backupId, targetKey: r.key },
+      actor(req),
+    );
+    return r;
   }
 
   @Post(":id/users")

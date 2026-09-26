@@ -16,6 +16,7 @@
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
+    "bakong-khqr": "^1.0.20",
     "dotenv": "^18.0.1",
     "drizzle-orm": "^0.44.0",
     "mysql2": "^3.24.4",

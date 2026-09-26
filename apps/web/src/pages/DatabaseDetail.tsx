@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearch, Link, useNavigate } from "@tanstack/react-router";
-import { Activity, AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Calendar, Check, ChevronDown, CircleUserRound, Columns3, Copy, CopyPlus, Database, Download, Ellipsis, Eye, EyeOff, FileCode, FolderPlus, GitBranch, GitCompareArrows, KeyRound, Layers, ListFilter, OctagonX, Pencil, Plus, RotateCcw, Rows3, Table2, Trash2, RefreshCw, Puzzle, Upload, X } from "lucide-react";
+import { Activity, AlertTriangle, Archive, ArrowDown, ArrowUp, ArrowUpDown, Calendar, Check, ChevronDown, CircleUserRound, Columns3, Copy, CopyPlus, Database, Download, Ellipsis, Eye, EyeOff, FileCode, FolderPlus, GitBranch, GitCompareArrows, KeyRound, Layers, ListFilter, OctagonX, Pencil, Plus, RotateCcw, Rows3, Table2, Trash2, RefreshCw, Puzzle, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, del, get, getToken, patch, post } from "../api";
 import { Badge, Button, Card, Confirm, Empty, EngineLogo, Field, Input, MiniSelect, Modal, Select, SkeletonRows, Stat, StatusDot, Table } from "../components/ui";
@@ -1738,6 +1738,8 @@ export function DatabaseDetailPage() {
         </div>
       )}
 
+      {tab === "backups" && <BackupsPanel db={database} canWrite={canWrite} />}
+
       {tab === "sql" && <SqlPanel serverId={database.serverId} fixedDatabase={database.database} />}
 
       <Modal open={importOpen} onClose={() => setImportOpen(false)} title={`Import into ${database.database}`}>
@@ -3407,3 +3409,185 @@ function DbObjects({ serverId, database }: { serverId: string; database: string 
     </Card>
   );
 }
+
+const BACKUP_TONE: Record<string, "ok" | "warn" | "bad" | "neutral"> = {
+  done: "ok",
+  running: "warn",
+  failed: "bad",
+};
+
+function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
+  const qc = useQueryClient();
+  const { data: backups } = useQuery({
+    queryKey: ["backups", db.key],
+    queryFn: () => get(`/v1/databases/${db.key}/backups`),
+    refetchInterval: 4000,
+  });
+  const backupNow = useMutation({
+    mutationFn: () => post(`/v1/databases/${db.key}/backup`),
+    onSuccess: (r: any) =>
+      r.offloadError
+        ? toast.warning("Backup saved locally, but the offload command failed", { description: r.offloadError })
+        : toast.success(`Backup ${r.file} complete`),
+    onError: (e: any) => toast.error("Backup failed", { description: e.message }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["backups", db.key] }),
+  });
+  const [restoring, setRestoring] = useState<any>();
+  const [restoreKey, setRestoreKey] = useState("");
+  const [restoreErr, setRestoreErr] = useState<string>();
+  const [restored, setRestored] = useState<{ key: string }>();
+  const restore = useMutation({
+    mutationFn: ({ id, key }: { id: string; key: string }) =>
+      post(`/v1/servers/${db.serverId}/databases/${encodeURIComponent(db.database)}/backups/${id}/restore`, { key }),
+    onSuccess: (r: any) => {
+      setRestored({ key: r.key });
+      qc.invalidateQueries({ queryKey: ["databases"] });
+    },
+    onError: (e: any) => setRestoreErr(`${e.message}${e.code ? ` (${e.code})` : ""}`),
+  });
+  const download = async (file: string) => {
+    try {
+      const res = await fetch(`/v1/databases/${db.key}/backups/${encodeURIComponent(file)}`, {
+        headers: { authorization: `Bearer ${getToken()}` },
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? "download failed");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      toast.error(e.message);
+    }
+  };
+
+  return (
+    <Card className="p-5">
+      <div className="mb-3 flex items-center justify-between">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <Archive className="h-3.5 w-3.5 text-accent/70" /> Backups
+        </div>
+        <Button
+          variant="outline"
+          disabled={!canWrite || db.status !== "active" || backupNow.isPending}
+          title={canWrite ? undefined : "requires databases:write"}
+          onClick={() => backupNow.mutate()}
+        >
+          <Plus className="h-3.5 w-3.5" /> {backupNow.isPending ? "Backing up…" : "Backup now"}
+        </Button>
+      </div>
+      {backups === undefined ? (
+        <div className="font-mono text-[11px] text-faint">loading…</div>
+      ) : backups.length === 0 ? (
+        <Empty
+          icon={<Archive className="h-5 w-5" />}
+          title="No backups yet"
+          hint="Run an on-demand backup or schedule one from the server's maintenance card."
+        />
+      ) : (
+        <div className="divide-y divide-line/60">
+          {backups.map((b: any) => (
+            <div key={b.id ?? b.file} className="flex items-center gap-3 py-2 font-mono text-[11px]">
+              <span className="min-w-0 flex-1 truncate text-muted" title={b.file}>{b.file}</span>
+              <span className="text-faint">{new Date(b.createdAt).toLocaleString()}</span>
+              <span className="text-faint">{b.sizeBytes != null ? fmtBytes(b.sizeBytes) : "-"}</span>
+              <span title={b.error ?? undefined}>
+                <Badge tone={BACKUP_TONE[b.status] ?? "neutral"}>{b.status}</Badge>
+              </span>
+              {b.error && (
+                <span className="max-w-48 truncate text-danger" title={b.error}>
+                  {b.error}
+                </span>
+              )}
+              <span className="flex items-center gap-1">
+                <button
+                  className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-text"
+                  title="Download"
+                  onClick={() => download(b.file)}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </button>
+                {b.status === "done" && b.id && (
+                  <button
+                    className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-accent disabled:opacity-40"
+                    title={canWrite ? "Restore to a new database" : "requires databases:write"}
+                    disabled={!canWrite}
+                    onClick={() => {
+                      setRestoring(b);
+                      setRestoreKey(`${db.key}-r${Date.now().toString(36)}`);
+                      setRestoreErr(undefined);
+                      setRestored(undefined);
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Modal open={!!restoring} onClose={() => setRestoring(undefined)} title={`Restore ${restoring?.file ?? ""}`}>
+        {restored ? (
+          <div>
+            <div className="mb-3 flex gap-2.5 rounded-md border border-accent/30 bg-accent/10 p-3 text-[12px] text-accent">
+              <Check className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                Backup restored into a new database.{" "}
+                <Link
+                  to="/dashboard/databases/$key"
+                  params={{ key: restored.key }}
+                  search={{ tab: "overview" }}
+                  className="font-mono underline"
+                >
+                  Open {restored.key}
+                </Link>
+              </span>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <Button variant="ghost" onClick={() => setRestoring(undefined)}>Close</Button>
+            </div>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              restore.mutate({ id: restoring.id, key: restoreKey.trim() });
+            }}
+          >
+            <div className="mb-3 flex gap-2.5 rounded-md border border-warn/30 bg-warn/10 p-3 text-[12px] text-warn">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                The dump is restored into a new, empty database on the same server. The source database is not
+                modified.
+              </span>
+            </div>
+            <Field label="New database key">
+              <Input
+                autoFocus
+                value={restoreKey}
+                onChange={(e) => setRestoreKey(e.target.value)}
+                className="font-mono"
+              />
+            </Field>
+            <p className="mt-1.5 text-[11px] text-faint">Lowercase letters, numbers, hyphens, and underscores.</p>
+            {restoreErr && <p className="mt-2 text-[12px] text-danger">{restoreErr}</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="ghost" type="button" onClick={() => setRestoring(undefined)}>Cancel</Button>
+              <Button disabled={!restoreKey.trim() || restore.isPending}>
+                {restore.isPending ? "Restoring…" : "Restore"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </Card>
+  );
+}
+

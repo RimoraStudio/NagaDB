@@ -137,15 +137,28 @@ export async function migrate() {
       server_id TEXT NOT NULL, database TEXT NOT NULL,
       kind TEXT NOT NULL, interval_min INTEGER NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
-      last_run_at INTEGER, created_at INTEGER NOT NULL
+      keep_last INTEGER NOT NULL DEFAULT 5,
+      retention_days INTEGER NOT NULL DEFAULT 30,
+      last_run_at INTEGER, last_status TEXT, last_error TEXT,
+      created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS backups (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL,
+      server_id TEXT NOT NULL, database TEXT NOT NULL,
+      file TEXT NOT NULL, size_bytes INTEGER,
+      status TEXT NOT NULL DEFAULT 'running', error TEXT,
+      job_id TEXT, created_by TEXT, created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS backups_srv_db_ts ON backups(server_id, database, created_at);
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY, value TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS payments (
       id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id),
       amount INTEGER NOT NULL, currency TEXT NOT NULL, method TEXT NOT NULL,
-      period_ends_at INTEGER NOT NULL, note TEXT, created_by TEXT,
+      period_ends_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'paid', plan TEXT, qr_md5 TEXT, expires_at INTEGER,
+      note TEXT, created_by TEXT,
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS payments_org_ts ON payments(org_id, created_at);
@@ -162,6 +175,20 @@ export async function migrate() {
   await client.execute(`ALTER TABLE import_jobs ADD COLUMN created_by TEXT`).catch(() => {});
   await client.execute(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`).catch(() => {});
   await client.execute(`ALTER TABLE users ADD COLUMN disabled_at INTEGER`).catch(() => {});
+  for (const col of [
+    "keep_last INTEGER NOT NULL DEFAULT 5",
+    "retention_days INTEGER NOT NULL DEFAULT 30",
+    "last_status TEXT",
+    "last_error TEXT",
+  ])
+    await client.execute(`ALTER TABLE jobs ADD COLUMN ${col}`).catch(() => {});
+  for (const col of [
+    "status TEXT NOT NULL DEFAULT 'paid'",
+    "plan TEXT",
+    "qr_md5 TEXT",
+    "expires_at INTEGER",
+  ])
+    await client.execute(`ALTER TABLE payments ADD COLUMN ${col}`).catch(() => {});
   await client.execute(`INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', '1')`);
   await client.execute(`INSERT OR IGNORE INTO settings (key, value) VALUES ('default_plan', 'free')`);
 }

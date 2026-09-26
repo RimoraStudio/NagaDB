@@ -1739,6 +1739,8 @@ function ExtensionsCard({ server, managedDbs }: { server: any; managedDbs: any[]
 
 function DbJobs({ db, canWrite }: { db: any; canWrite: boolean }) {
   const qc = useQueryClient();
+  const [editing, setEditing] = useState<any>();
+  const [editErr, setEditErr] = useState<string>();
   const { data: jobs } = useQuery({
     queryKey: ["dbjobs", db.key],
     queryFn: () => get(`/v1/databases/${db.key}/jobs`),
@@ -1747,6 +1749,17 @@ function DbJobs({ db, canWrite }: { db: any; canWrite: boolean }) {
     mutationFn: (jobId: string) => del(`/v1/databases/${db.key}/jobs/${jobId}`),
     onSuccess: () => toast.success("Job deleted"),
     onError: (e: any) => toast.error(`${e.message} (${e.code ?? ""})`),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["dbjobs", db.key] }),
+  });
+  const updJob = useMutation({
+    mutationFn: ({ jobId, body }: { jobId: string; body: any }) =>
+      patch(`/v1/databases/${db.key}/jobs/${jobId}`, body),
+    onSuccess: () => {
+      setEditing(undefined);
+      setEditErr(undefined);
+      toast.success("Job updated");
+    },
+    onError: (e: any) => setEditErr(`${e.message} (${e.code ?? ""})`),
     onSettled: () => qc.invalidateQueries({ queryKey: ["dbjobs", db.key] }),
   });
   return (
@@ -1765,10 +1778,32 @@ function DbJobs({ db, canWrite }: { db: any; canWrite: boolean }) {
             <div key={j.id} className="flex items-center gap-2 font-mono text-[11px]">
               <Badge tone={j.enabled ? "ok" : "neutral"}>{String(j.kind).replace(/_/g, " ")}</Badge>
               <span className="text-muted">every {j.intervalMin}m</span>
+              {j.kind === "backup" && (
+                <span className="text-faint">keep {j.keepLast} · {j.retentionDays}d</span>
+              )}
               <span className="text-faint">
                 last {j.lastRunAt ? new Date(j.lastRunAt).toLocaleString() : "never"}
               </span>
-              <span className="ml-auto">
+              {j.lastStatus === "failed" && (
+                <span title={j.lastError ?? undefined}>
+                  <Badge tone="bad">failed</Badge>
+                </span>
+              )}
+              {j.lastStatus === "ok" && j.lastError && (
+                <span className="max-w-40 truncate text-warn" title={j.lastError}>{j.lastError}</span>
+              )}
+              <span className="ml-auto flex items-center gap-1">
+                <button
+                  className="text-faint transition-colors hover:text-text disabled:opacity-40"
+                  disabled={!canWrite}
+                  title={canWrite ? "Edit job" : "requires databases:write"}
+                  onClick={() => {
+                    setEditing(j);
+                    setEditErr(undefined);
+                  }}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
                 <Confirm
                   title="Delete job?"
                   desc={`Removes the ${String(j.kind).replace(/_/g, " ")} job on ${db.key}.`}
@@ -1790,6 +1825,44 @@ function DbJobs({ db, canWrite }: { db: any; canWrite: boolean }) {
           ))}
         </div>
       )}
+      <Modal open={!!editing} onClose={() => setEditing(undefined)} title={`Edit ${String(editing?.kind ?? "").replace(/_/g, " ")} job on ${db.key}`}>
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            updJob.mutate({
+              jobId: editing.id,
+              body: {
+                intervalMin: Number(f.get("intervalMin")),
+                enabled: f.get("enabled") === "on",
+                ...(editing.kind === "backup"
+                  ? { keepLast: Number(f.get("keepLast")), retentionDays: Number(f.get("retentionDays")) }
+                  : {}),
+              },
+            });
+          }}
+        >
+          <Field label="Every (min)">
+            <Input name="intervalMin" type="number" min={1} max={10080} required defaultValue={editing?.intervalMin} className="w-24" />
+          </Field>
+          {editing?.kind === "backup" && (
+            <>
+              <Field label="Keep last">
+                <Input name="keepLast" type="number" min={1} max={200} required defaultValue={editing?.keepLast ?? 5} className="w-20" />
+              </Field>
+              <Field label="Retention (days)">
+                <Input name="retentionDays" type="number" min={1} max={3650} required defaultValue={editing?.retentionDays ?? 30} className="w-24" />
+              </Field>
+            </>
+          )}
+          <label className="flex h-8 items-center gap-1.5 font-mono text-[11px] text-muted">
+            <input name="enabled" type="checkbox" defaultChecked={editing?.enabled !== false} /> enabled
+          </label>
+          <Button disabled={updJob.isPending}>{updJob.isPending ? "Saving…" : "Save"}</Button>
+        </form>
+        {editErr && <p className="mt-2 text-[12px] text-danger">{editErr}</p>}
+      </Modal>
     </div>
   );
 }
@@ -1798,9 +1871,10 @@ function MaintenanceCard({ server, managedDbs }: { server: any; managedDbs: any[
   const qc = useQueryClient();
   const canWrite = useCan("databases:write", { serverId: server.id });
   const [adding, setAdding] = useState(false);
+  const [jobKind, setJobKind] = useState("vacuum");
   const addJob = useMutation({
-    mutationFn: ({ key, kind, intervalMin }: { key: string; kind: string; intervalMin: number }) =>
-      post(`/v1/databases/${key}/jobs`, { kind, intervalMin }),
+    mutationFn: ({ key, kind, intervalMin, keepLast, retentionDays }: { key: string; kind: string; intervalMin: number; keepLast?: number; retentionDays?: number }) =>
+      post(`/v1/databases/${key}/jobs`, { kind, intervalMin, ...(kind === "backup" ? { keepLast, retentionDays } : {}) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["dbjobs"] });
       setAdding(false);
@@ -1835,6 +1909,8 @@ function MaintenanceCard({ server, managedDbs }: { server: any; managedDbs: any[
               key: f.get("db") as string,
               kind: f.get("kind") as string,
               intervalMin: Number(f.get("intervalMin")),
+              keepLast: Number(f.get("keepLast") || 5),
+              retentionDays: Number(f.get("retentionDays") || 30),
             });
           }}
         >
@@ -1848,7 +1924,7 @@ function MaintenanceCard({ server, managedDbs }: { server: any; managedDbs: any[
             </Select>
           </Field>
           <Field label="Kind">
-            <Select name="kind" required>
+            <Select name="kind" required value={jobKind} onChange={(e) => setJobKind(e.target.value)}>
               <option value="vacuum">vacuum</option>
               <option value="analyze">analyze</option>
               <option value="vacuum_analyze">vacuum analyze</option>
@@ -1858,6 +1934,16 @@ function MaintenanceCard({ server, managedDbs }: { server: any; managedDbs: any[
           <Field label="Every (min)">
             <Input name="intervalMin" type="number" min={1} required defaultValue={1440} className="w-24" />
           </Field>
+          {jobKind === "backup" && (
+            <>
+              <Field label="Keep last">
+                <Input name="keepLast" type="number" min={1} max={200} defaultValue={5} className="w-20" />
+              </Field>
+              <Field label="Retention (days)">
+                <Input name="retentionDays" type="number" min={1} max={3650} defaultValue={30} className="w-24" />
+              </Field>
+            </>
+          )}
           <Button disabled={addJob.isPending}>{addJob.isPending ? "Adding…" : "Add"}</Button>
         </form>
       )}
