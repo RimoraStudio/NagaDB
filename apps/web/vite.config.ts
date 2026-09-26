@@ -7,7 +7,10 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   optimizeDeps: { include: ["@nagadb/shared"] },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "src") },
+    alias: {
+      "@": path.resolve(__dirname, "src"),
+      "@nagadb/shared": path.resolve(__dirname, "../../packages/shared/src/index.ts"),
+    },
   },
   server: {
     port: 4101,
