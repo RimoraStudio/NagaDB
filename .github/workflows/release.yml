@@ -52,7 +52,7 @@ jobs:
           cp release/docker-compose.yaml release/.env.example release/README.md public/
           mkdir -p public/docs
           cp apps/web/public/logo.png public/docs/logo.png
-          sed -i "s/:latest/:${GITHUB_REF_NAME}/" public/docker-compose.yaml
+          sed -i "s/:latest/:${GITHUB_REF_NAME#v}/" public/docker-compose.yaml
           cd public
           git config user.name "NagaDB Release Bot"
           git config user.email "release@rimora.studio"
