@@ -4,7 +4,8 @@ services:
     ports:
       - "4100:4100"
     environment:
-      NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY:?set in .env}
+      # optional — auto-generated to /data/nagadb.key inside the volume if unset
+      NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY:-}
       NAGADB_ADMIN_KEY: ${NAGADB_ADMIN_KEY:-}
       # set to "community" for the self-hosted single-org, no-billing build
       NAGADB_EDITION: ${NAGADB_EDITION:-cloud}

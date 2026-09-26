@@ -53,7 +53,7 @@ jobs:
           cp apps/web/public/logo.png public/docs/logo.png
           sed -i "s/:latest/:${GITHUB_REF_NAME}/" public/docker-compose.yml
           cd public
-          git config user.name "nagadb-release-bot"
+          git config user.name "NagaDB Release Bot"
           git config user.email "release@rimora.studio"
           git add -A
           git commit -m "release ${GITHUB_REF_NAME}" || true

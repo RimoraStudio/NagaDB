@@ -1,13 +1,28 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { config } from "../config.js";
 
 const ALG = "aes-256-gcm";
 let cachedKey: Buffer | null = null;
 
+function persistedKey(): string {
+  const file = join(dirname(config.sqlitePath), "nagadb.key");
+  try {
+    const existing = readFileSync(file, "utf8").trim();
+    if (existing) return existing;
+  } catch {}
+  const generated = randomBytes(32).toString("hex");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, generated, { mode: 0o600 });
+  console.warn(`NAGADB_SECRET_KEY not set — generated and persisted to ${file}. Set it in env to keep it off-disk.`);
+  return generated;
+}
+
 function key(): Buffer {
   if (cachedKey) return cachedKey;
-  if (!config.secretKey) throw new Error("NAGADB_SECRET_KEY required");
-  cachedKey = Buffer.from(config.secretKey, "hex");
+  const raw = config.secretKey ?? persistedKey();
+  cachedKey = Buffer.from(raw, "hex");
   if (cachedKey.length !== 32) throw new Error("NAGADB_SECRET_KEY must be 64 hex chars");
   return cachedKey;
 }

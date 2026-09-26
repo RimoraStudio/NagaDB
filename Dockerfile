@@ -21,4 +21,6 @@ COPY --from=build /out .
 COPY --from=build /repo/apps/web/dist ./public
 RUN mkdir -p /data
 EXPOSE 4100
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
+  CMD node -e "fetch('http://localhost:4100/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "dist/main.js"]
