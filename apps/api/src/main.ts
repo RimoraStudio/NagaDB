@@ -1,5 +1,8 @@
 import "reflect-metadata";
+import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module.js";
 import { config } from "./config.js";
 import { migrate, db, schema } from "./registry/db.js";
@@ -12,7 +15,20 @@ async function bootstrap() {
   await bootstrapKey();
   await bootstrapAdmin();
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // serve the built web app (single-image deploy) when present
+  const pub = join(process.cwd(), "public");
+  if (existsSync(join(pub, "index.html"))) {
+    app.useStaticAssets(pub);
+    app.use((req: any, res: any, next: any) => {
+      if (req.method === "GET" && !req.path.startsWith("/v1") && !req.path.includes(".")) {
+        return res.sendFile(join(pub, "index.html"));
+      }
+      next();
+    });
+  }
+
   await app.listen(config.port);
   console.log(`nagadb api listening on :${config.port}`);
 }
