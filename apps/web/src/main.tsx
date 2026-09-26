@@ -57,7 +57,14 @@ function guard() {
 }
 
 const rootRoute = createRootRoute({ component: Outlet });
-const landingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: LandingPage });
+const landingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: LandingPage,
+  beforeLoad: () => {
+    if (isCommunity()) throw redirect({ to: "/dashboard" });
+  },
+});
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginPage });
 
 const appRoute = createRoute({
