@@ -47,8 +47,7 @@ docker run -d --name nagadb \
 - Imports (`pg_dump`/`mysqldump` pipelines, CSV/JSON uploads), on-demand + scheduled backups
 - SSH host provisioning — point it at a VM, get a managed Postgres
 - Multi-org RBAC, scoped API keys, audit log, notifications
-- Platform admin console (`/admin`) — users, orgs, billing ledger, maintenance mode
-- Optional self-serve billing via Bakong KHQR checkout
+- Platform admin console (`/admin`) — users, orgs, maintenance mode
 
 ## Configuration
 
