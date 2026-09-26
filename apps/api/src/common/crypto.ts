@@ -15,7 +15,8 @@ function persistedKey(): string {
   const generated = randomBytes(32).toString("hex");
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, generated, { mode: 0o600 });
-  console.warn(`NAGADB_SECRET_KEY not set — generated and persisted to ${file}. Set it in env to keep it off-disk.`);
+  console.warn(`NAGADB_SECRET_KEY not set — generated one: ${generated}`);
+  console.warn(`Persisted to ${file}. To move it to env, set NAGADB_SECRET_KEY to the value above and delete the file.`);
   return generated;
 }
 
