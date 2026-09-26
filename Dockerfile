@@ -10,7 +10,7 @@ COPY apps/web ./apps/web
 
 RUN pnpm install --frozen-lockfile=false
 RUN pnpm --filter @nagadb/shared build && pnpm --filter @nagadb/api build && pnpm --filter @nagadb/web build
-RUN pnpm --filter @nagadb/api deploy --prod /out
+RUN pnpm --filter @nagadb/api deploy --prod --legacy /out
 
 # ---------- runtime ----------
 FROM node:24-slim
