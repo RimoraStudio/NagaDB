@@ -4,8 +4,9 @@ services:
     ports:
       - "4100:4100"
     environment:
-      # optional — auto-generated and persisted in the /data volume if unset
-      NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY:-}
+      # Coolify auto-generates this per deploy; outside Coolify the app
+      # generates one and persists it in the /data volume
+      NAGADB_SECRET_KEY: ${SERVICE_PASSWORD_NAGADB:-${NAGADB_SECRET_KEY:-}}
       NAGADB_EDITION: ${NAGADB_EDITION:-community}
       NAGADB_ADMIN_EMAIL: ${NAGADB_ADMIN_EMAIL:-}
       NAGADB_ADMIN_PASSWORD: ${NAGADB_ADMIN_PASSWORD:-}
