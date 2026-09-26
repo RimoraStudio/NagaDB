@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { config } from "../config.js";
@@ -21,9 +21,10 @@ function persistedKey(): string {
 
 function key(): Buffer {
   if (cachedKey) return cachedKey;
-  const raw = config.secretKey ?? persistedKey();
-  cachedKey = Buffer.from(raw, "hex");
-  if (cachedKey.length !== 32) throw new Error("NAGADB_SECRET_KEY must be 64 hex chars");
+  const raw = (config.secretKey ?? persistedKey()).trim();
+  cachedKey = /^[0-9a-fA-F]{64}$/.test(raw)
+    ? Buffer.from(raw, "hex")
+    : createHash("sha256").update(raw).digest();
   return cachedKey;
 }
 
