@@ -189,6 +189,14 @@ export async function migrate() {
     "expires_at INTEGER",
   ])
     await client.execute(`ALTER TABLE payments ADD COLUMN ${col}`).catch(() => {});
+  await client.execute(`CREATE TABLE IF NOT EXISTS invites (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    created_by TEXT NOT NULL,
+    expires_at INTEGER,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`);
   await client.execute(`INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', '1')`);
   await client.execute(`INSERT OR IGNORE INTO settings (key, value) VALUES ('default_plan', 'free')`);
 }

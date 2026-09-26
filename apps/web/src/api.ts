@@ -32,12 +32,14 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
 
 let edition: "cloud" | "community" = "cloud";
 let maintenance: { enabled: boolean; message: string } = { enabled: false, message: "" };
+let registration: "open" | "invite" | "closed" = "open";
 
 export async function initEdition() {
   try {
     const r = await fetch("/v1/meta");
     const body = await r.json();
     edition = body.edition === "community" ? "community" : "cloud";
+    registration = body.registration === "invite" || body.registration === "closed" ? body.registration : "open";
     maintenance = {
       enabled: !!body.maintenance?.enabled,
       message: body.maintenance?.message ?? "",
@@ -49,6 +51,7 @@ export async function initEdition() {
 export const getEdition = () => edition;
 export const isCommunity = () => edition === "community";
 export const getMaintenance = () => maintenance;
+export const getRegistrationMode = () => registration;
 
 export const get = <T = any>(p: string) => api<T>(p);
 export const post = <T = any>(p: string, body?: unknown) =>

@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { and, count, desc, eq, gt, isNull, like, or } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -54,7 +54,12 @@ export class AdminController {
   @Get("meta")
   @Public()
   async meta() {
-    return { edition: EDITION, maintenance: await maintenanceState() };
+    const reg = await getSetting("registration_open");
+    return {
+      edition: EDITION,
+      maintenance: await maintenanceState(),
+      registration: reg === "invite" ? "invite" : reg === "0" ? "closed" : "open",
+    };
   }
 
   @Get("audit-logs")
@@ -102,6 +107,7 @@ export class AdminController {
       servers: s.n,
       databases: d.n,
       registrationOpen: reg?.value !== "0",
+      registrationMode: reg?.value === "invite" ? "invite" : reg?.value === "0" ? "closed" : "open",
       defaultPlan: dp?.value ?? "free",
       maintenance: await maintenanceState(),
     };
@@ -164,11 +170,14 @@ export class AdminController {
     const input = z
       .object({
         registrationOpen: z.boolean().optional(),
+        registrationMode: z.enum(["open", "invite", "closed"]).optional(),
         defaultPlan: z.enum(PLANS).optional(),
         maintenance: z.boolean().optional(),
         maintenanceMessage: z.string().max(500).optional(),
       })
       .parse(body);
+    if (input.registrationMode !== undefined)
+      await upsertSetting("registration_open", { open: "1", invite: "invite", closed: "0" }[input.registrationMode]);
     if (input.registrationOpen !== undefined) await upsertSetting("registration_open", input.registrationOpen ? "1" : "0");
     if (input.defaultPlan !== undefined) await upsertSetting("default_plan", input.defaultPlan);
     if (input.maintenance !== undefined) await upsertSetting("maintenance_mode", input.maintenance ? "1" : "0");
@@ -188,9 +197,43 @@ export class AdminController {
     const [dp] = await db.select().from(schema.settings).where(eq(schema.settings.key, "default_plan"));
     return {
       registrationOpen: reg?.value !== "0",
+      registrationMode: reg?.value === "invite" ? "invite" : reg?.value === "0" ? "closed" : "open",
       defaultPlan: dp?.value ?? "free",
       maintenance: await maintenanceState(),
     };
+  }
+
+  @Get("admin/invites")
+  async invites(@Req() req: Request) {
+    requireAdmin(req);
+    const rows = await db.select().from(schema.invites).orderBy(desc(schema.invites.createdAt));
+    return rows.map((i) => ({ id: i.id, token: i.token, usedAt: i.usedAt, expiresAt: i.expiresAt, createdAt: i.createdAt }));
+  }
+
+  @Post("admin/invites")
+  async createInvite(@Req() req: Request, @Body() body: unknown) {
+    requireAdmin(req);
+    const input = z.object({ expiresInHours: z.number().min(1).max(24 * 365).optional() }).parse(body ?? {});
+    const [row] = await db
+      .insert(schema.invites)
+      .values({
+        id: randomUUID(),
+        token: `inv_${randomBytes(16).toString("base64url")}`,
+        createdBy: req.caller!.id,
+        expiresAt: input.expiresInHours ? new Date(Date.now() + input.expiresInHours * 3600_000) : null,
+        createdAt: new Date(),
+      })
+      .returning();
+    await this.audit.log(req.caller!.orgId, "admin.invite.create", `invite:${row.id}`, undefined, `user:${req.caller!.id}`);
+    return { id: row.id, token: row.token, expiresAt: row.expiresAt };
+  }
+
+  @Delete("admin/invites/:id")
+  async revokeInvite(@Req() req: Request, @Param("id") id: string) {
+    requireAdmin(req);
+    await db.delete(schema.invites).where(eq(schema.invites.id, id));
+    await this.audit.log(req.caller!.orgId, "admin.invite.revoke", `invite:${id}`, undefined, `user:${req.caller!.id}`);
+    return { ok: true };
   }
 
   @Patch("admin/users/:id")

@@ -292,6 +292,15 @@ export const settings = sqliteTable("settings", {
   value: text("value").notNull(),
 });
 
+export const invites = sqliteTable("invites", {
+  id: text("id").primaryKey(),
+  token: text("token").notNull().unique(),
+  createdBy: text("created_by").notNull(), // user id
+  expiresAt: integer("expires_at", { mode: "timestamp" }),
+  usedAt: integer("used_at", { mode: "timestamp" }),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+});
+
 export const auditLogs = sqliteTable("audit_logs", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),

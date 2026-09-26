@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Post, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
 import { ApiError, createOrgSchema, PLAN_LIMITS, PLAN_PRICES, type Plan } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { hashPassword } from "../../common/crypto.js";
-import { isCommunity } from "../../common/edition.js";
 import { PlanService, planLimits } from "../plans/plan.service.js";
 import { BillingService } from "../billing/billing.service.js";
 import { Public } from "../auth/public.decorator.js";
@@ -26,6 +26,14 @@ export class OrgsController {
   async signup(@Req() req: Request, @Body() body: unknown) {
     const [reg] = await db.select().from(schema.settings).where(eq(schema.settings.key, "registration_open"));
     if (reg?.value === "0") throw new ApiError(403, "REGISTRATION_CLOSED", "registration is closed");
+    let invite: typeof schema.invites.$inferSelect | undefined;
+    if (reg?.value === "invite" && req.caller?.kind !== "user") {
+      const token = z.string().optional().parse((body as any)?.invite);
+      if (!token) throw new ApiError(403, "INVITE_REQUIRED", "registration is invite-only");
+      [invite] = await db.select().from(schema.invites).where(eq(schema.invites.token, token));
+      if (!invite || invite.usedAt || (invite.expiresAt && invite.expiresAt < new Date()))
+        throw new ApiError(403, "INVALID_INVITE", "invite is invalid, used, or expired");
+    }
     let name: string, slugIn: string | undefined, email: string, passwordHash: string;
     if (req.caller?.kind === "user") {
       const input = createOrgSchema.pick({ name: true, slug: true }).parse(body);
@@ -56,11 +64,12 @@ export class OrgsController {
       .insert(schema.orgs)
       .values({ id: randomUUID(), name, slug, plan: defaultPlan, trialEndsAt: trialEnds, createdAt: new Date() })
       .returning();
-    // community edition: first registered user becomes the platform admin (when no env admin was seeded)
+    if (invite) await db.update(schema.invites).set({ usedAt: new Date() }).where(eq(schema.invites.id, invite.id));
+    // first registered user becomes the platform admin (when no env admin was seeded)
     const [anyAdmin] = await db.select().from(schema.users).where(eq(schema.users.isAdmin, true)).limit(1);
     const [user] = await db
       .insert(schema.users)
-      .values({ id: randomUUID(), orgId: org.id, email, passwordHash, role: "owner", isAdmin: isCommunity && !anyAdmin, createdAt: new Date() })
+      .values({ id: randomUUID(), orgId: org.id, email, passwordHash, role: "owner", isAdmin: !anyAdmin, createdAt: new Date() })
       .returning();
     return { org: { id: org.id, name: org.name, slug: org.slug, plan: org.plan, trialEndsAt: org.trialEndsAt }, user: { id: user.id, email: user.email, role: user.role } };
   }

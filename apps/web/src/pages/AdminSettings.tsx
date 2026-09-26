@@ -1,18 +1,44 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Megaphone, Shield, Tag, Wrench } from "lucide-react";
+import { Megaphone, Shield, Tag, Trash2, UserPlus, Wrench } from "lucide-react";
 import { toast } from "sonner";
-import { get, patch, post } from "../api";
+import { del, get, patch, post } from "../api";
 import { Button, Card, Confirm, Field, Input, MiniSelect, PageHeader, SkeletonRows } from "../components/ui";
 
 const PLANS = ["free", "team", "business", "enterprise"];
+const REG_MODES = [
+  { v: "open", label: "Open" },
+  { v: "invite", label: "Invite only" },
+  { v: "closed", label: "Closed" },
+];
 
 export function AdminSettingsPage() {
   const qc = useQueryClient();
   const { data: overview } = useQuery({ queryKey: ["admin-overview"], queryFn: () => get("/v1/admin/overview") });
+  const { data: invites } = useQuery({ queryKey: ["admin-invites"], queryFn: () => get("/v1/admin/invites") });
   const [maintMsg, setMaintMsg] = useState("");
   const [msgDirty, setMsgDirty] = useState(false);
   const [broadcast, setBroadcast] = useState({ title: "", body: "", link: "" });
+  const [inviteHrs, setInviteHrs] = useState("72");
+
+  const createInvite = useMutation({
+    mutationFn: () => post("/v1/admin/invites", { expiresInHours: Number(inviteHrs) || undefined }),
+    onSuccess: (r: any) => {
+      qc.invalidateQueries({ queryKey: ["admin-invites"] });
+      navigator.clipboard?.writeText(r.token).catch(() => {});
+      toast.success("Invite created — code copied to clipboard", { description: r.token });
+    },
+    onError: (e: any) => toast.error(e.message ?? "Request failed", { description: e.code }),
+  });
+
+  const revokeInvite = useMutation({
+    mutationFn: (id: string) => del(`/v1/admin/invites/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-invites"] });
+      toast.success("Invite revoked");
+    },
+    onError: (e: any) => toast.error(e.message ?? "Request failed", { description: e.code }),
+  });
 
   useEffect(() => {
     if (overview && !msgDirty) setMaintMsg(overview.maintenance?.message ?? "");
@@ -21,6 +47,7 @@ export function AdminSettingsPage() {
   const save = useMutation({
     mutationFn: (body: {
       registrationOpen?: boolean;
+      registrationMode?: string;
       defaultPlan?: string;
       maintenance?: boolean;
       maintenanceMessage?: string;
@@ -60,31 +87,67 @@ export function AdminSettingsPage() {
               <div className="flex items-start gap-3">
                 <Shield className="mt-0.5 h-4 w-4 text-faint" />
                 <div>
-                  <div className="text-[13px] font-medium text-text">Open registration</div>
+                  <div className="text-[13px] font-medium text-text">Registration</div>
                   <div className="mt-0.5 text-[12px] text-muted">
-                    {overview.registrationOpen
-                      ? "Anyone can create an account and organization."
-                      : "New signups are rejected. Existing users can still sign in."}
+                    {overview.registrationMode === "invite"
+                      ? "New signups need an invite code generated below."
+                      : overview.registrationMode === "closed"
+                        ? "New signups are rejected. Existing users can still sign in."
+                        : "Anyone can create an account and organization."}
                   </div>
                 </div>
               </div>
-              <Confirm
-                title={overview.registrationOpen ? "Close registration?" : "Open registration?"}
-                desc={
-                  overview.registrationOpen
-                    ? "New account and org signups will be rejected until registration is reopened. Existing users can still sign in."
-                    : "Anyone will be able to create an account and organization again."
-                }
-                confirmLabel={overview.registrationOpen ? "Close registration" : "Open registration"}
-                destructive={overview.registrationOpen}
-                onConfirm={() => save.mutate({ registrationOpen: !overview.registrationOpen })}
-                trigger={
-                  <Button variant="outline" disabled={save.isPending}>
-                    {overview.registrationOpen ? "Close registration" : "Open registration"}
-                  </Button>
-                }
+              <MiniSelect
+                value={overview.registrationMode ?? (overview.registrationOpen ? "open" : "closed")}
+                options={REG_MODES}
+                onChange={(registrationMode) => save.mutate({ registrationMode })}
               />
             </div>
+
+            {overview.registrationMode === "invite" && (
+              <div className="border-t border-border/60 pt-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <UserPlus className="mt-0.5 h-4 w-4 text-faint" />
+                    <div>
+                      <div className="text-[13px] font-medium text-text">Invites</div>
+                      <div className="mt-0.5 text-[12px] text-muted">Single-use codes. Paste into the signup form.</div>
+                    </div>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <Field label="Expires in (hours)">
+                      <Input value={inviteHrs} onChange={(e) => setInviteHrs(e.target.value)} className="w-24" inputMode="numeric" />
+                    </Field>
+                    <Button variant="outline" onClick={() => createInvite.mutate()} disabled={createInvite.isPending}>
+                      New invite
+                    </Button>
+                  </div>
+                </div>
+                {invites?.length > 0 && (
+                  <div className="mt-3 space-y-1.5 pl-7">
+                    {invites.map((i: any) => (
+                      <div key={i.id} className="flex items-center justify-between rounded-md border border-border/60 bg-surface2 px-3 py-1.5">
+                        <span className="font-mono text-[12px] text-muted">{i.token}</span>
+                        <div className="flex items-center gap-3">
+                          <span className="text-[11px] text-faint">
+                            {i.usedAt ? "used" : i.expiresAt && new Date(i.expiresAt) < new Date() ? "expired" : "active"}
+                          </span>
+                          {!i.usedAt && (
+                            <button
+                              onClick={() => revokeInvite.mutate(i.id)}
+                              className="text-faint transition-colors hover:text-danger"
+                              title="Revoke invite"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-5">
               <div className="flex items-start gap-3">

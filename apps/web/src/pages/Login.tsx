@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { post, setToken, isCommunity } from "../api";
+import { post, setToken, isCommunity, getRegistrationMode } from "../api";
 import { Button, Input, Field } from "../components/ui";
 
 export function LoginPage() {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [error, setError] = useState<string>();
+  const regMode = getRegistrationMode();
 
   const login = useMutation({
     mutationFn: (b: any) => post(mode === "login" ? "/v1/auth/login" : "/v1/orgs", b),
@@ -15,7 +16,14 @@ export function LoginPage() {
         location.href = "/dashboard";
       } else setMode("login");
     },
-    onError: (e: any) => setError(e.code === "REGISTRATION_CLOSED" ? "Registration is closed." : e.message),
+    onError: (e: any) =>
+      setError(
+        e.code === "REGISTRATION_CLOSED"
+          ? "Registration is closed."
+          : e.code === "INVITE_REQUIRED" || e.code === "INVALID_INVITE"
+            ? "A valid invite code is required."
+            : e.message,
+      ),
   });
 
   const submit = (e: React.FormEvent<HTMLFormElement>) => {
@@ -25,7 +33,12 @@ export function LoginPage() {
     login.mutate(
       mode === "login"
         ? { email: f.get("email"), password: f.get("password") }
-        : { name: f.get("org"), adminEmail: f.get("email"), adminPassword: f.get("password") },
+        : {
+            name: f.get("org"),
+            adminEmail: f.get("email"),
+            adminPassword: f.get("password"),
+            ...(f.get("invite") ? { invite: f.get("invite") } : {}),
+          },
     );
   };
 
@@ -65,6 +78,11 @@ export function LoginPage() {
                 <Input name="org" required placeholder="Acme Inc" />
               </Field>
             )}
+            {mode === "signup" && regMode === "invite" && (
+              <Field label="Invite code">
+                <Input name="invite" required placeholder="inv_…" />
+              </Field>
+            )}
             <Field label="Email">
               <Input name="email" type="email" required placeholder="you@company.com" />
             </Field>
@@ -78,12 +96,16 @@ export function LoginPage() {
               {login.isPending ? "…" : mode === "login" ? "Sign in" : "Create org"}
             </Button>
           </form>
-          <button
-            onClick={() => setMode(mode === "login" ? "signup" : "login")}
-            className="mt-5 text-[12px] text-muted transition-colors hover:text-text"
-          >
-            {mode === "login" ? "New here? Create an org" : "Already have an org? Sign in"}
-          </button>
+          {regMode === "closed" ? (
+            <p className="mt-5 text-[12px] text-faint">Registration is closed on this instance.</p>
+          ) : (
+            <button
+              onClick={() => setMode(mode === "login" ? "signup" : "login")}
+              className="mt-5 text-[12px] text-muted transition-colors hover:text-text"
+            >
+              {mode === "login" ? "New here? Create an org" : "Already have an org? Sign in"}
+            </button>
+          )}
         </div>
       </div>
     </div>
