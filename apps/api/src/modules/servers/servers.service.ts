@@ -1,11 +1,14 @@
 import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull, ne, notInArray, or } from "drizzle-orm";
+import { unlink } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { and, desc, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
 import { ApiError, type createServerSchema } from "@nagadb/shared";
 import type { z } from "zod";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
+import { backupsDir } from "../databases/dump.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 
 type CreateServer = z.infer<typeof createServerSchema>;
@@ -250,6 +253,24 @@ export class ServersService {
           .map((t) => (t.parentId ? `${t.key} (branch)` : t.key))
           .join(", ")}${live.length > 5 ? ` +${live.length - 5} more` : ""}`,
       );
+
+    const dir = resolve(backupsDir());
+    const backupRows = await db.select().from(schema.backups).where(eq(schema.backups.serverId, id));
+    for (const b of backupRows) {
+      const p = resolve(dir, b.file);
+      if (/^[\w.-]+$/.test(b.file) && p.startsWith(dir + sep)) await unlink(p).catch(() => {});
+    }
+    const dbIds = (await db.select({ id: schema.databases.id }).from(schema.databases).where(eq(schema.databases.serverId, id))).map((r) => r.id);
+    if (dbIds.length) await db.delete(schema.databaseUsers).where(inArray(schema.databaseUsers.databaseId, dbIds));
+    await db.delete(schema.databases).where(eq(schema.databases.serverId, id));
+    await db.delete(schema.snapshots).where(eq(schema.snapshots.serverId, id));
+    await db.delete(schema.backups).where(eq(schema.backups.serverId, id));
+    await db.delete(schema.jobs).where(eq(schema.jobs.serverId, id));
+    await db.delete(schema.importJobs).where(eq(schema.importJobs.serverId, id));
+    await db.delete(schema.sqlHistory).where(eq(schema.sqlHistory.serverId, id));
+    await db.delete(schema.savedQueries).where(eq(schema.savedQueries.serverId, id));
+    await db.delete(schema.serverMetrics).where(eq(schema.serverMetrics.serverId, id));
+    await db.delete(schema.dbMetrics).where(eq(schema.dbMetrics.serverId, id));
     await db.delete(schema.servers).where(eq(schema.servers.id, s.id));
   }
 

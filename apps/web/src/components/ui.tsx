@@ -94,10 +94,11 @@ export function MiniSelect({
       {open &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-[60]" onClick={() => setOpen(false)} />
+            <div className="fixed inset-0 z-[60]" onClick={(e) => { e.stopPropagation(); setOpen(false); }} />
             <div
               className="fixed z-[70] max-h-56 overflow-y-auto rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30"
               style={{ left: pos.x, top: pos.y, minWidth: pos.w }}
+              onClick={(e) => e.stopPropagation()}
             >
             {options.map((o) => (
               <button
