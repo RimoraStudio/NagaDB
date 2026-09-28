@@ -14,7 +14,14 @@ RUN pnpm --filter @nagadb/api deploy --prod --legacy /out
 
 # ---------- runtime ----------
 FROM node:24-slim
-RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
+# pg_dump must be >= the managed server major (PGDG carries the latest client)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/pgdg.asc \
+ && echo "deb [signed-by=/tmp/pgdg.asc] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-18 \
+ && rm -rf /var/lib/apt/lists/* /tmp/pgdg.asc
 WORKDIR /app
 ENV NODE_ENV=production SQLITE_PATH=/data/nagadb.db
 COPY --from=build /out .
