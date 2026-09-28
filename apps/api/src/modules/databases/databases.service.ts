@@ -424,7 +424,7 @@ export class DatabasesService {
     return out;
   }
 
-  async deprovision(orgId: string, key: string) {
+  async deprovision(orgId: string, key: string, force = false) {
     const [t] = await db
       .select()
       .from(schema.databases)
@@ -432,23 +432,27 @@ export class DatabasesService {
     if (!t || t.status === "deprovisioned") return;
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
-    const conn = connOf(s);
 
     await db.update(schema.databases).set({ status: "deprovisioning" }).where(eq(schema.databases.id, t.id));
     const snaps = await db
       .select()
       .from(schema.snapshots)
       .where(and(eq(schema.snapshots.orgId, orgId), eq(schema.snapshots.databaseId, t.id)));
-    for (const snap of snaps) await engineFor(s.engine).dropDatabase(conn, snap.physicalName).catch(() => {});
-    if (snaps.length) await db.delete(schema.snapshots).where(eq(schema.snapshots.databaseId, t.id));
-    await engineFor(s.engine).dropDatabase(conn, t.database);
     const extraUsers = await db
       .select()
       .from(schema.databaseUsers)
       .where(eq(schema.databaseUsers.databaseId, t.id));
-    for (const u of extraUsers) await engineFor(s.engine).dropRole(conn, u.name).catch(() => {});
+    try {
+      const conn = connOf(s);
+      for (const snap of snaps) await engineFor(s.engine).dropDatabase(conn, snap.physicalName).catch(() => {});
+      await engineFor(s.engine).dropDatabase(conn, t.database);
+      for (const u of extraUsers) await engineFor(s.engine).dropRole(conn, u.name).catch(() => {});
+      await engineFor(s.engine).dropRole(conn, t.dbUser);
+    } catch (e) {
+      if (!force) throw e;
+    }
+    if (snaps.length) await db.delete(schema.snapshots).where(eq(schema.snapshots.databaseId, t.id));
     await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.databaseId, t.id));
-    await engineFor(s.engine).dropRole(conn, t.dbUser);
     await db.update(schema.databases).set({ status: "deprovisioned" }).where(eq(schema.databases.id, t.id));
   }
 

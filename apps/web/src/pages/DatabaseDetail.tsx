@@ -213,18 +213,21 @@ export function DatabaseDetailPage() {
     },
     onError: (e: any) => setRenameError(`${e.message}${e.code ? ` (${e.code})` : ""}`),
   });
+  const [deprovError, setDeprovError] = useState<string>();
   const remove = useMutation({
-    mutationFn: () => {
+    mutationFn: (force?: boolean) => {
       toast.loading(`Deprovisioning ${key}…`, { id: `deprov-${key}` });
-      return del(`/v1/databases/${key}`);
+      return del(`/v1/databases/${key}${force ? "?force=1" : ""}`);
     },
     onSuccess: () => {
       toast.success(`${key} deprovisioned`, { id: `deprov-${key}` });
       qc.invalidateQueries({ queryKey: ["databases"] });
       navigate({ to: "/dashboard/databases" });
     },
-    onError: (e: any) =>
-      toast.error(`Deprovision failed for ${key}`, { id: `deprov-${key}`, description: e.message }),
+    onError: (e: any) => {
+      setDeprovError(e.message);
+      toast.error(`Deprovision failed for ${key}`, { id: `deprov-${key}`, description: e.message });
+    },
   });
   const clearDb = useMutation({
     mutationFn: (mode: "data" | "all") => post(`/v1/databases/${key}/clear`, { mode }),
@@ -1614,6 +1617,25 @@ export function DatabaseDetailPage() {
                 }
               />
             </div>
+            {deprovError && (
+              <div className="mt-3 flex items-center justify-between rounded-md border border-warn/30 bg-warn/10 p-3">
+                <div className="text-[12px] text-warn">
+                  <span className="font-medium">Deprovision failed:</span> {deprovError}
+                </div>
+                <Confirm
+                  title={`Force forget ${database.key}?`}
+                  desc="Skips dropping the physical database and roles, then removes the registry entry. Any leftovers stay on the server and appear in its Orphans tab."
+                  confirmLabel="Force forget"
+                  destructive
+                  onConfirm={() => remove.mutate(true)}
+                  trigger={
+                    <Button variant="outline" disabled={remove.isPending}>
+                      <OctagonX className="h-3.5 w-3.5" /> Force forget
+                    </Button>
+                  }
+                />
+              </div>
+            )}
           </Card>
           </div>
 

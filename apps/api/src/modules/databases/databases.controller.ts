@@ -112,11 +112,12 @@ export class DatabasesController {
 
   @Delete(":key")
   @HttpCode(204)
-  async remove(@Req() req: Request, @Param("key") key: string) {
+  async remove(@Req() req: Request, @Param("key") key: string, @Query("force") force?: string) {
     const t = await this.databases.get(req.caller!.orgId, key);
     requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
-    await this.databases.deprovision(req.caller!.orgId, key);
-    await this.audit.log(req.caller!.orgId, "database.deprovision", key, undefined, actor(req));
+    const forced = force === "1" || force === "true";
+    await this.databases.deprovision(req.caller!.orgId, key, forced);
+    await this.audit.log(req.caller!.orgId, "database.deprovision", key, forced ? { force: true } : undefined, actor(req));
   }
 
   @Patch(":key")
