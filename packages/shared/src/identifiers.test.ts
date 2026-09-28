@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { DATABASE_KEY_RE, IDENT_RE, nameKey, quoteIdent } from "./identifiers";
+import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey, quoteDbIdent, quoteIdent } from "./identifiers";
 
 describe("nameKey", () => {
-  it("lowercases and replaces dashes and spaces with underscores", () => {
+  it("lowercases and replaces dashes, dots and spaces with underscores", () => {
     expect(nameKey("My-DB Key")).toBe("my_db_key");
     expect(nameKey("PROD")).toBe("prod");
     expect(nameKey("a-b c_d")).toBe("a_b_c_d");
+    expect(nameKey("MRTJC-Mr.HR")).toBe("mrtjc_mr_hr");
   });
 });
 
@@ -45,5 +46,20 @@ describe("quoteIdent", () => {
   it("throws on invalid identifiers", () => {
     expect(() => quoteIdent('x"; DROP TABLE users; --')).toThrow(/invalid identifier/);
     expect(() => quoteIdent("1abc")).toThrow();
+  });
+});
+
+describe("quoteDbIdent", () => {
+  it("quotes adopted physical names with case, dots and hyphens", () => {
+    expect(quoteDbIdent("MRTJC-Mr.HR")).toBe('"MRTJC-Mr.HR"');
+    expect(quoteDbIdent("ndb_app_db")).toBe('"ndb_app_db"');
+  });
+
+  it("still rejects quoting-unfriendly characters", () => {
+    for (const id of ['a"b', "a b", "a;b", "a/b", "a%b", "a+b", "a(b", ""]) {
+      expect(DB_IDENT_RE.test(id), id).toBe(false);
+      expect(() => quoteDbIdent(id)).toThrow();
+    }
+    expect(DB_IDENT_RE.test("1abc")).toBe(false);
   });
 });

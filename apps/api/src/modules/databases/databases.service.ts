@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq, isNull } from "drizzle-orm";
-import { ApiError, DATABASE_KEY_RE, IDENT_RE, nameKey } from "@nagadb/shared";
+import { ApiError, DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
@@ -144,7 +144,9 @@ export class DatabasesService {
     const server = await this.resolveServer(orgId, serverId);
     const conn = connOf(server);
 
-    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(dbName) || dbName.startsWith("ndb_") || dbName.startsWith("nagadb_") || dbName.startsWith("pg_"))
+    const low = dbName.toLowerCase();
+    const identOk = server.engine === "postgres" ? DB_IDENT_RE.test(dbName) : IDENT_RE.test(dbName);
+    if (!identOk || low.startsWith("ndb_") || low.startsWith("nagadb_") || low.startsWith("pg_"))
       throw new ApiError(422, "VALIDATION_ERROR", "cannot adopt this database name");
 
     const onServer = await engineFor(server.engine).listDatabases(conn);

@@ -1,5 +1,5 @@
 import { Client } from "pg";
-import { quoteIdent, IDENT_RE } from "@nagadb/shared";
+import { quoteIdent, quoteDbIdent, IDENT_RE } from "@nagadb/shared";
 import { ApiError } from "@nagadb/shared";
 
 export interface ServerConn {
@@ -74,14 +74,14 @@ export async function testConnection(conn: ServerConn) {
 export async function cloneDatabase(conn: ServerConn, template: string, name: string) {
   return withAdmin(conn, async (c) => {
     try {
-      await c.query(`CREATE DATABASE ${quoteIdent(name)} TEMPLATE ${quoteIdent(template)}`);
+      await c.query(`CREATE DATABASE ${quoteDbIdent(name)} TEMPLATE ${quoteDbIdent(template)}`);
     } catch (e: any) {
       if (e.code === "55006") {
         await c.query(
           `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
           [template],
         );
-        await c.query(`CREATE DATABASE ${quoteIdent(name)} TEMPLATE ${quoteIdent(template)}`);
+        await c.query(`CREATE DATABASE ${quoteDbIdent(name)} TEMPLATE ${quoteDbIdent(template)}`);
         return;
       }
       throw e;
@@ -92,14 +92,14 @@ export async function cloneDatabase(conn: ServerConn, template: string, name: st
 export async function cloneSchema(conn: ServerConn, template: string, name: string) {
   await withAdmin(conn, async (c) => {
     try {
-      await c.query(`CREATE DATABASE ${quoteIdent(name)} TEMPLATE ${quoteIdent(template)}`);
+      await c.query(`CREATE DATABASE ${quoteDbIdent(name)} TEMPLATE ${quoteDbIdent(template)}`);
     } catch (e: any) {
       if (e.code === "55006") {
         await c.query(
           `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
           [template],
         );
-        await c.query(`CREATE DATABASE ${quoteIdent(name)} TEMPLATE ${quoteIdent(template)}`);
+        await c.query(`CREATE DATABASE ${quoteDbIdent(name)} TEMPLATE ${quoteDbIdent(template)}`);
       } else throw e;
     }
   });
@@ -115,8 +115,8 @@ export async function cloneSchema(conn: ServerConn, template: string, name: stri
 
 export async function createDatabase(conn: ServerConn, name: string, owner?: string) {
   await withAdmin(conn, async (c) => {
-    await c.query(`CREATE DATABASE ${quoteIdent(name)}`);
-    if (owner) await c.query(`ALTER DATABASE ${quoteIdent(name)} OWNER TO ${quoteIdent(owner)}`);
+    await c.query(`CREATE DATABASE ${quoteDbIdent(name)}`);
+    if (owner) await c.query(`ALTER DATABASE ${quoteDbIdent(name)} OWNER TO ${quoteIdent(owner)}`);
   });
 }
 
@@ -126,7 +126,7 @@ export async function dropDatabase(conn: ServerConn, name: string) {
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
       [name],
     );
-    await c.query(`DROP DATABASE IF EXISTS ${quoteIdent(name)}`);
+    await c.query(`DROP DATABASE IF EXISTS ${quoteDbIdent(name)}`);
   });
 }
 
@@ -160,14 +160,14 @@ export async function dropRole(conn: ServerConn, name: string) {
 
 export async function grantConnect(conn: ServerConn, database: string, role: string) {
   await withAdmin(conn, async (c) => {
-    await c.query(`GRANT CONNECT ON DATABASE ${quoteIdent(database)} TO ${quoteIdent(role)}`);
+    await c.query(`GRANT CONNECT ON DATABASE ${quoteDbIdent(database)} TO ${quoteIdent(role)}`);
   });
 }
 
 export async function grantDb(conn: ServerConn, database: string, role: string) {
   await withAdmin(conn, async (c) => {
-    await c.query(`GRANT ALL PRIVILEGES ON DATABASE ${quoteIdent(database)} TO ${quoteIdent(role)}`);
-    await c.query(`ALTER DATABASE ${quoteIdent(database)} OWNER TO ${quoteIdent(role)}`);
+    await c.query(`GRANT ALL PRIVILEGES ON DATABASE ${quoteDbIdent(database)} TO ${quoteIdent(role)}`);
+    await c.query(`ALTER DATABASE ${quoteDbIdent(database)} OWNER TO ${quoteIdent(role)}`);
   });
 }
 
@@ -201,7 +201,7 @@ export async function grantTablePrivileges(conn: ServerConn, database: string, r
 
 export async function revokeDbPrivileges(conn: ServerConn, database: string, role: string) {
   await withAdmin(conn, async (c) => {
-    await c.query(`REVOKE ALL PRIVILEGES ON DATABASE ${quoteIdent(database)} FROM ${quoteIdent(role)}`);
+    await c.query(`REVOKE ALL PRIVILEGES ON DATABASE ${quoteDbIdent(database)} FROM ${quoteIdent(role)}`);
   });
   await withAdmin(
     conn,
@@ -753,7 +753,7 @@ export async function renameDatabase(conn: ServerConn, oldName: string, newName:
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
       [oldName],
     );
-    await c.query(`ALTER DATABASE ${quoteIdent(oldName)} RENAME TO ${quoteIdent(newName)}`);
+    await c.query(`ALTER DATABASE ${quoteDbIdent(oldName)} RENAME TO ${quoteDbIdent(newName)}`);
   });
 }
 
