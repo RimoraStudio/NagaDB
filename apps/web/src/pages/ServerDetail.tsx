@@ -2102,7 +2102,7 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
             <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent">
               Adopted as {adoptCreds.key}. Password shown once.
             </div>
-            <code className="block font-mono text-[11px] text-muted">
+            <code className="block break-all font-mono text-[11px] text-muted">
               postgres://{adoptCreds.user}:{adoptCreds.password}@{adoptCreds.host}:{adoptCreds.port}/
               {adoptCreds.database}?sslmode={adoptCreds.ssl}
             </code>
