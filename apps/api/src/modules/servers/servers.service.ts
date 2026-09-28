@@ -290,9 +290,12 @@ export class ServersService {
       db.select().from(schema.databases).where(eq(schema.databases.serverId, id)),
     ]);
     const knownDbs = new Set(ts.map((t) => t.database));
+    const snaps = await db.select({ n: schema.snapshots.physicalName }).from(schema.snapshots).where(eq(schema.snapshots.serverId, id));
+    for (const snap of snaps) knownDbs.add(snap.n);
     const knownRoles = new Set(ts.map((t) => t.dbUser));
+    const internal = (n: string) => n.startsWith("ndb_snap_") || n.startsWith("ndb_rb_") || n.startsWith("ndb_rs_");
     return {
-      databases: dbs.filter((d) => d.name.startsWith("ndb_") && !knownDbs.has(d.name)).map((d) => d.name),
+      databases: dbs.filter((d) => d.name.startsWith("ndb_") && !knownDbs.has(d.name) && !internal(d.name)).map((d) => d.name),
       roles: roles.filter((r) => r.name.startsWith("ndb_") && !knownRoles.has(r.name)).map((r) => r.name),
     };
   }

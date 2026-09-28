@@ -330,6 +330,81 @@ export async function listDatabases(conn: ServerConn) {
   });
 }
 
+export async function databaseSize(conn: ServerConn, name: string) {
+  const { rows } = await withAdmin(conn, (c) =>
+    c.query<{ size: string }>(`SELECT pg_database_size($1)::text AS size`, [name]),
+  );
+  return Number(rows[0]?.size ?? 0);
+}
+
+export async function queryInsights(conn: ServerConn, database: string, limit = 25) {
+  return withAdmin(
+    conn,
+    async (c) => {
+      const ext = await c.query(`SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements'`);
+      const statsRes = await c.query<{
+        commits: string;
+        rollbacks: string;
+        blksHit: string;
+        blksRead: string;
+        deadlocks: string;
+        tupReturned: string;
+        tupInserted: string;
+        tupUpdated: string;
+        tupDeleted: string;
+      }>(
+        `SELECT xact_commit::text commits, xact_rollback::text rollbacks,
+                blks_hit::text "blksHit", blks_read::text "blksRead", deadlocks::text deadlocks,
+                tup_returned::text "tupReturned", tup_inserted::text "tupInserted",
+                tup_updated::text "tupUpdated", tup_deleted::text "tupDeleted"
+         FROM pg_stat_database WHERE datname = current_database()`,
+      );
+      const s = statsRes.rows[0];
+      const stats = s
+        ? {
+            commits: Number(s.commits),
+            rollbacks: Number(s.rollbacks),
+            deadlocks: Number(s.deadlocks),
+            cacheHitPct:
+              Number(s.blksHit) + Number(s.blksRead) > 0
+                ? Math.round((Number(s.blksHit) / (Number(s.blksHit) + Number(s.blksRead))) * 1000) / 10
+                : null,
+            tuples: {
+              returned: Number(s.tupReturned),
+              inserted: Number(s.tupInserted),
+              updated: Number(s.tupUpdated),
+              deleted: Number(s.tupDeleted),
+            },
+          }
+        : null;
+      if (!ext.rows.length) return { installed: false as const, stats, queries: [] };
+      const top = await c.query(
+        `SELECT queryid::text, calls::text, rows::text,
+                round(total_exec_time::numeric, 2) total_ms,
+                round(mean_exec_time::numeric, 2) mean_ms,
+                round(max_exec_time::numeric, 2) max_ms,
+                left(query, 500) query
+         FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT $1`,
+        [Math.min(Math.max(Math.floor(limit) || 25, 1), 100)],
+      );
+      return {
+        installed: true as const,
+        stats,
+        queries: top.rows.map((r: any) => ({
+          queryId: r.queryid,
+          calls: Number(r.calls),
+          rows: Number(r.rows),
+          totalMs: Number(r.total_ms),
+          meanMs: Number(r.mean_ms),
+          maxMs: Number(r.max_ms),
+          query: r.query,
+        })),
+      };
+    },
+    database,
+  );
+}
+
 export async function listRoles(conn: ServerConn) {
   return withAdmin(conn, async (c) => {
     const r = await c.query<{ name: string; super: boolean; login: boolean }>(

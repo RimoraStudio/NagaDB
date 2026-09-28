@@ -114,6 +114,7 @@ export class DatabasesService {
       }
       await engineFor(server.engine).grantDb(conn, database, dbUser);
       await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id!));
+      await this.ensureDefaultBackupJob(orgId, server.id, database).catch(() => {});
       await this.notifications.notify(orgId, {
         userId: actorId,
         kind: "database.provisioned",
@@ -188,6 +189,7 @@ export class DatabasesService {
       await engineFor(server.engine).grantDb(conn, dbName, dbUser);
       await engineFor(server.engine).grantTablePrivileges(conn, dbName, dbUser, "all");
       await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
+      await this.ensureDefaultBackupJob(orgId, serverId, dbName).catch(() => {});
     } catch (e) {
       await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
       throw e;
@@ -330,18 +332,7 @@ export class DatabasesService {
     try {
       await engineFor(server.engine).dropDatabase(conn, t.database);
       await engineFor(server.engine).cloneDatabase(conn, parent.database, t.database);
-      await engineFor(server.engine).grantDb(conn, t.database, t.dbUser);
-      await engineFor(server.engine).grantTablePrivileges(conn, t.database, t.dbUser, "all");
-      const extraUsers = await db
-        .select()
-        .from(schema.databaseUsers)
-        .where(eq(schema.databaseUsers.databaseId, t.id));
-      for (const u of extraUsers) {
-        await engineFor(server.engine).grantConnect(conn, t.database, u.name).catch(() => {});
-        await engineFor(server.engine)
-          .grantTablePrivileges(conn, t.database, u.name, u.level as "read" | "readwrite" | "all")
-          .catch(() => {});
-      }
+      await this.regrantDatabaseAccess(server, t);
       await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, t.id));
     } catch (e) {
       await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, t.id));
@@ -444,6 +435,12 @@ export class DatabasesService {
     const conn = connOf(s);
 
     await db.update(schema.databases).set({ status: "deprovisioning" }).where(eq(schema.databases.id, t.id));
+    const snaps = await db
+      .select()
+      .from(schema.snapshots)
+      .where(and(eq(schema.snapshots.orgId, orgId), eq(schema.snapshots.databaseId, t.id)));
+    for (const snap of snaps) await engineFor(s.engine).dropDatabase(conn, snap.physicalName).catch(() => {});
+    if (snaps.length) await db.delete(schema.snapshots).where(eq(schema.snapshots.databaseId, t.id));
     await engineFor(s.engine).dropDatabase(conn, t.database);
     const extraUsers = await db
       .select()
@@ -638,6 +635,236 @@ export class DatabasesService {
     if (!existsSync(path) || !statSync(path).isFile())
       throw new ApiError(404, "DATABASE_NOT_FOUND", "backup not found");
     return { path, file };
+  }
+
+  private async regrantDatabaseAccess(s: typeof schema.servers.$inferSelect, t: typeof schema.databases.$inferSelect) {
+    const conn = connOf(s);
+    const eng = engineFor(s.engine);
+    await eng.grantDb(conn, t.database, t.dbUser);
+    await eng.grantTablePrivileges(conn, t.database, t.dbUser, "all");
+    const extraUsers = await db
+      .select()
+      .from(schema.databaseUsers)
+      .where(eq(schema.databaseUsers.databaseId, t.id));
+    for (const u of extraUsers) {
+      await eng.grantConnect(conn, t.database, u.name).catch(() => {});
+      await eng.grantTablePrivileges(conn, t.database, u.name, u.level as "read" | "readwrite" | "all").catch(() => {});
+    }
+  }
+
+  private async ensureDefaultBackupJob(orgId: string, serverId: string, database: string) {
+    const [existing] = await db
+      .select({ id: schema.jobs.id })
+      .from(schema.jobs)
+      .where(
+        and(
+          eq(schema.jobs.orgId, orgId),
+          eq(schema.jobs.serverId, serverId),
+          eq(schema.jobs.database, database),
+          eq(schema.jobs.kind, "backup"),
+        ),
+      );
+    if (existing) return;
+    await db.insert(schema.jobs).values({
+      id: randomUUID(),
+      orgId,
+      serverId,
+      database,
+      kind: "backup",
+      intervalMin: 1440,
+      enabled: true,
+      keepLast: 7,
+      retentionDays: 7,
+      createdAt: new Date(),
+    });
+  }
+
+  private static snapName(prefix: string) {
+    return `${prefix}${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  }
+
+  async createSnapshot(orgId: string, key: string, label?: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "snapshots are postgres only");
+    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "server is read-only");
+    const physicalName = DatabasesService.snapName("ndb_snap_");
+    const name = (label?.trim() || `snapshot ${new Date().toISOString().slice(0, 16).replace("T", " ")}`).slice(0, 80);
+    const conn = connOf(s);
+    await engineFor(s.engine).cloneDatabase(conn, t.database, physicalName);
+    const sizeBytes = await engineFor(s.engine).databaseSize(conn, physicalName).catch(() => null);
+    const [snap] = await db
+      .insert(schema.snapshots)
+      .values({ id: randomUUID(), orgId, serverId: s.id, databaseId: t.id, label: name, physicalName, sizeBytes, createdAt: new Date() })
+      .returning();
+    return snap;
+  }
+
+  async listSnapshots(orgId: string, key: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const rows = await db
+      .select()
+      .from(schema.snapshots)
+      .where(and(eq(schema.snapshots.orgId, orgId), eq(schema.snapshots.databaseId, t.id)));
+    if (!rows.length) return [];
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    const live = new Map<string, number>();
+    let liveKnown = false;
+    if (s) {
+      try {
+        for (const d of await engineFor(s.engine).listDatabases(connOf(s))) live.set(d.name, d.sizeBytes);
+        liveKnown = true;
+      } catch {
+        liveKnown = false;
+      }
+    }
+    return rows
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((r) => ({
+        id: r.id,
+        label: r.label,
+        sizeBytes: live.get(r.physicalName) ?? r.sizeBytes,
+        missing: liveKnown ? !live.has(r.physicalName) : undefined,
+        createdAt: r.createdAt,
+      }));
+  }
+
+  async deleteSnapshot(orgId: string, key: string, snapshotId: string) {
+    const [t] = await db
+      .select()
+      .from(schema.databases)
+      .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
+    if (!t) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
+    const [snap] = await db
+      .select()
+      .from(schema.snapshots)
+      .where(and(eq(schema.snapshots.id, snapshotId), eq(schema.snapshots.orgId, orgId), eq(schema.snapshots.databaseId, t.id)));
+    if (!snap) throw new ApiError(404, "DATABASE_NOT_FOUND", "snapshot not found");
+    const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, snap.serverId));
+    if (s) {
+      if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "server is read-only");
+      try {
+        await engineFor(s.engine).dropDatabase(connOf(s), snap.physicalName);
+      } catch {}
+    }
+    await db.delete(schema.snapshots).where(eq(schema.snapshots.id, snap.id));
+    return { ok: true };
+  }
+
+  private assertWritable(s: typeof schema.servers.$inferSelect) {
+    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "server is read-only");
+  }
+
+  /** Rename the live database aside, promote `sourcePhysical` into its name, keep the old db as a safety snapshot. */
+  private async swapInto(s: typeof schema.servers.$inferSelect, t: typeof schema.databases.$inferSelect, sourcePhysical: string, rollbackLabel: string) {
+    const conn = connOf(s);
+    const eng = engineFor(s.engine);
+    const names = new Set((await eng.listDatabases(conn)).map((d) => d.name));
+    const rollbackName = names.has(t.database) ? DatabasesService.snapName("ndb_rb_") : null;
+    if (rollbackName) await eng.renameDatabase(conn, t.database, rollbackName);
+    try {
+      await eng.renameDatabase(conn, sourcePhysical, t.database);
+    } catch (e) {
+      if (rollbackName) await eng.renameDatabase(conn, rollbackName, t.database).catch(() => {});
+      throw e;
+    }
+    let warning: string | undefined;
+    await this.regrantDatabaseAccess(s, t).catch((e) => {
+      warning = `reverted, but re-granting database users failed: ${e instanceof Error ? e.message.slice(0, 200) : "error"}`;
+    });
+    if (rollbackName) {
+      const sizeBytes = await eng.databaseSize(conn, rollbackName).catch(() => null);
+      await db.insert(schema.snapshots).values({
+        id: randomUUID(),
+        orgId: t.orgId,
+        serverId: s.id,
+        databaseId: t.id,
+        label: rollbackLabel,
+        physicalName: rollbackName,
+        sizeBytes,
+        createdAt: new Date(),
+      });
+    }
+    return warning;
+  }
+
+  async restoreSnapshot(orgId: string, key: string, snapshotId: string, actorId?: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "snapshots are postgres only");
+    this.assertWritable(s);
+    const [snap] = await db
+      .select()
+      .from(schema.snapshots)
+      .where(and(eq(schema.snapshots.id, snapshotId), eq(schema.snapshots.orgId, orgId), eq(schema.snapshots.databaseId, t.id)));
+    if (!snap) throw new ApiError(404, "DATABASE_NOT_FOUND", "snapshot not found");
+    const conn = connOf(s);
+    const live = await engineFor(s.engine).listDatabases(conn);
+    if (!live.some((d) => d.name === snap.physicalName))
+      throw new ApiError(404, "DATABASE_NOT_FOUND", "snapshot data is missing on the server");
+    const warning = await this.swapInto(s, t, snap.physicalName, `pre-revert ${new Date().toISOString().slice(0, 16).replace("T", " ")}`);
+    await db.delete(schema.snapshots).where(eq(schema.snapshots.id, snap.id));
+    await this.notifications.notify(orgId, {
+      userId: actorId,
+      kind: "database.reverted",
+      title: `${key} reverted to ${snap.label}`,
+      link: `/dashboard/databases/${key}?tab=snapshots`,
+    });
+    return { key: t.key, revertedTo: snap.label, warning };
+  }
+
+  async revertBackup(orgId: string, key: string, backupId: string, actorId?: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "revert is postgres only");
+    this.assertWritable(s);
+    const [b] = await db
+      .select()
+      .from(schema.backups)
+      .where(
+        and(
+          eq(schema.backups.id, backupId),
+          eq(schema.backups.orgId, orgId),
+          eq(schema.backups.serverId, s.id),
+          eq(schema.backups.database, t.database),
+        ),
+      );
+    if (!b || b.status !== "done") throw new ApiError(404, "DATABASE_NOT_FOUND", "backup not found");
+    const dir = resolve(backupsDir());
+    const path = resolve(dir, b.file);
+    if (!/^[\w.-]+$/.test(b.file) || !path.startsWith(dir + sep) || !existsSync(path) || !statSync(path).isFile())
+      throw new ApiError(404, "DATABASE_NOT_FOUND", "backup file missing");
+
+    const conn = connOf(s);
+    const eng = engineFor(s.engine);
+    const tempName = DatabasesService.snapName("ndb_rs_");
+    await eng.createDatabase(conn, tempName);
+    try {
+      await runPgRestore(s, tempName, path);
+    } catch (e) {
+      await eng.dropDatabase(conn, tempName).catch(() => {});
+      throw e;
+    }
+    try {
+      const warning = await this.swapInto(s, t, tempName, `pre-revert ${b.file}`);
+      await this.notifications.notify(orgId, {
+        userId: actorId,
+        kind: "database.reverted",
+        title: `${key} reverted to backup ${b.file}`,
+        link: `/dashboard/databases/${key}?tab=snapshots`,
+      });
+      return { key: t.key, revertedFrom: b.file, warning };
+    } catch (e) {
+      await eng.dropDatabase(conn, tempName).catch(() => {});
+      throw e;
+    }
+  }
+
+  async insights(orgId: string, key: string) {
+    const { t, s } = await this.getActive(orgId, key);
+    if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "query insights are postgres only");
+    return engineFor(s.engine).queryInsights(connOf(s), t.database);
   }
 
   async rotate(orgId: string, key: string) {

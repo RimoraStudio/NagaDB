@@ -291,6 +291,67 @@ export class DatabasesController {
     createReadStream(b.path).pipe(res);
   }
 
+  @Post(":key/backups/:backupId/revert")
+  async revertBackup(@Req() req: Request, @Param("key") key: string, @Param("backupId") backupId: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const r = await this.databases.revertBackup(
+      req.caller!.orgId,
+      key,
+      backupId,
+      req.caller!.kind === "user" ? req.caller!.id : undefined,
+    );
+    await this.audit.log(req.caller!.orgId, "database.revert", key, { backupId }, actor(req));
+    return r;
+  }
+
+  @Get(":key/snapshots")
+  async snapshots(@Req() req: Request, @Param("key") key: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    return this.databases.listSnapshots(req.caller!.orgId, key);
+  }
+
+  @Post(":key/snapshots")
+  async createSnapshot(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const label = (body as any)?.label === undefined ? undefined : String((body as any).label);
+    const r = await this.databases.createSnapshot(req.caller!.orgId, key, label);
+    await this.audit.log(req.caller!.orgId, "database.snapshot", key, { snapshotId: r.id, label: r.label }, actor(req));
+    return r;
+  }
+
+  @Delete(":key/snapshots/:snapshotId")
+  async deleteSnapshot(@Req() req: Request, @Param("key") key: string, @Param("snapshotId") snapshotId: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const r = await this.databases.deleteSnapshot(req.caller!.orgId, key, snapshotId);
+    await this.audit.log(req.caller!.orgId, "database.snapshot.delete", key, { snapshotId }, actor(req));
+    return r;
+  }
+
+  @Post(":key/snapshots/:snapshotId/restore")
+  async restoreSnapshot(@Req() req: Request, @Param("key") key: string, @Param("snapshotId") snapshotId: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const r = await this.databases.restoreSnapshot(
+      req.caller!.orgId,
+      key,
+      snapshotId,
+      req.caller!.kind === "user" ? req.caller!.id : undefined,
+    );
+    await this.audit.log(req.caller!.orgId, "database.revert", key, { snapshotId }, actor(req));
+    return r;
+  }
+
+  @Get(":key/insights")
+  async insights(@Req() req: Request, @Param("key") key: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    return this.databases.insights(req.caller!.orgId, key);
+  }
+
   @Get(":key/jobs")
   async listJobs(@Req() req: Request, @Param("key") key: string) {
     const t = await this.databases.get(req.caller!.orgId, key);

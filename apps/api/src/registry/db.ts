@@ -165,6 +165,13 @@ export async function migrate() {
       job_id TEXT, created_by TEXT, created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS backups_srv_db_ts ON backups(server_id, database, created_at);
+    CREATE TABLE IF NOT EXISTS snapshots (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL,
+      server_id TEXT NOT NULL, database_id TEXT NOT NULL,
+      label TEXT NOT NULL, physical_name TEXT NOT NULL,
+      size_bytes INTEGER, created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS snapshots_db_ts ON snapshots(database_id, created_at);
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY, value TEXT NOT NULL
     );

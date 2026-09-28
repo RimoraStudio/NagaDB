@@ -553,6 +553,14 @@ export async function renameDatabase(_conn: ServerConn, _oldName: string, _newNa
   throw new ApiError(422, "VALIDATION_ERROR", "rename is unsupported on mysql");
 }
 
+export async function databaseSize(_conn: ServerConn, _name: string) {
+  throw new ApiError(422, "VALIDATION_ERROR", "database size lookup is unsupported on mysql");
+}
+
+export async function queryInsights(_conn: ServerConn, _database: string, _limit = 25) {
+  throw new ApiError(422, "VALIDATION_ERROR", "query insights are postgres only");
+}
+
 export async function alterSchemaOwner(_conn: ServerConn, _database: string, _schema: string, _owner: string) {
   throw new ApiError(422, "VALIDATION_ERROR", "schema ownership is unsupported on mysql");
 }

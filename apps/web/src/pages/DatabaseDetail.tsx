@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearch, Link, useNavigate } from "@tanstack/react-router";
-import { Activity, AlertTriangle, Archive, ArrowDown, ArrowUp, ArrowUpDown, Calendar, Check, ChevronDown, CircleUserRound, Columns3, Copy, CopyPlus, Database, Download, Ellipsis, Eye, EyeOff, FileCode, FolderPlus, GitBranch, GitCompareArrows, KeyRound, Layers, ListFilter, OctagonX, Pencil, Plus, RotateCcw, Rows3, Table2, Trash2, RefreshCw, Puzzle, Upload, X } from "lucide-react";
+import { Activity, AlertTriangle, Archive, ArrowDown, ArrowUp, ArrowUpDown, Calendar, Camera, Check, ChevronDown, CircleUserRound, Columns3, Copy, CopyPlus, Database, Download, Ellipsis, Eye, EyeOff, FileCode, FolderPlus, Gauge, GitBranch, GitCompareArrows, KeyRound, Layers, ListFilter, OctagonX, Pencil, Plus, RotateCcw, Rows3, Table2, Trash2, RefreshCw, Puzzle, Undo2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, del, get, getToken, patch, post } from "../api";
 import { Badge, Button, Card, Confirm, Empty, EngineLogo, Field, Input, MiniSelect, Modal, Select, SkeletonRows, Stat, StatusDot, Table } from "../components/ui";
@@ -1741,6 +1741,10 @@ export function DatabaseDetailPage() {
 
       {tab === "backups" && <BackupsPanel db={database} canWrite={canWrite} />}
 
+      {tab === "snapshots" && <SnapshotsPanel db={database} canWrite={canWrite} />}
+
+      {tab === "insights" && <InsightsPanel db={database} />}
+
       {tab === "sql" && <SqlPanel serverId={database.serverId} fixedDatabase={database.database} />}
 
       <Modal open={importOpen} onClose={() => setImportOpen(false)} title={`Import into ${database.database}`}>
@@ -3424,6 +3428,28 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
     queryFn: () => get(`/v1/databases/${db.key}/backups`),
     refetchInterval: 4000,
   });
+  const { data: jobs } = useQuery({
+    queryKey: ["dbjobs", db.key],
+    queryFn: () => get(`/v1/databases/${db.key}/jobs`),
+  });
+  const backupJob = (jobs ?? []).find((j: any) => j.kind === "backup");
+  const enableDaily = useMutation({
+    mutationFn: () => post(`/v1/databases/${db.key}/jobs`, { kind: "backup", intervalMin: 1440, keepLast: 7, retentionDays: 7 }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["dbjobs", db.key] });
+      toast.success("Daily backups enabled");
+    },
+    onError: (e: any) => toast.error("Could not enable backups", { description: e.message }),
+  });
+  const revert = useMutation({
+    mutationFn: (id: string) => post(`/v1/databases/${db.key}/backups/${id}/revert`, {}),
+    onSuccess: (r: any) => {
+      r.warning ? toast.warning(r.warning) : toast.success("Database reverted. Previous state kept as a snapshot.");
+      qc.invalidateQueries({ queryKey: ["snapshots", db.key] });
+      qc.invalidateQueries({ queryKey: ["database", db.key] });
+    },
+    onError: (e: any) => toast.error("Revert failed", { description: e.message }),
+  });
   const backupNow = useMutation({
     mutationFn: () => post(`/v1/databases/${db.key}/backup`),
     onSuccess: (r: any) =>
@@ -3473,14 +3499,26 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
           <Archive className="h-3.5 w-3.5 text-accent/70" /> Backups
         </div>
-        <Button
-          variant="outline"
-          disabled={!canWrite || db.status !== "active" || backupNow.isPending}
-          title={canWrite ? undefined : "requires databases:write"}
-          onClick={() => backupNow.mutate()}
-        >
-          <Plus className="h-3.5 w-3.5" /> {backupNow.isPending ? "Backing up…" : "Backup now"}
-        </Button>
+        <div className="flex items-center gap-2">
+          {jobs === undefined ? null : backupJob ? (
+            <Badge tone={backupJob.enabled ? "ok" : "neutral"}>
+              {backupJob.intervalMin === 1440 ? "Daily" : `every ${backupJob.intervalMin}m`} · keep {backupJob.keepLast}
+              {!backupJob.enabled && " · paused"}
+            </Badge>
+          ) : (
+            <Button variant="ghost" disabled={!canWrite || db.status !== "active" || enableDaily.isPending} title={canWrite ? undefined : "requires databases:write"} onClick={() => enableDaily.mutate()}>
+              <Calendar className="h-3.5 w-3.5" /> {enableDaily.isPending ? "Enabling…" : "Enable daily backups"}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            disabled={!canWrite || db.status !== "active" || backupNow.isPending}
+            title={canWrite ? undefined : "requires databases:write"}
+            onClick={() => backupNow.mutate()}
+          >
+            <Plus className="h-3.5 w-3.5" /> {backupNow.isPending ? "Backing up…" : "Backup now"}
+          </Button>
+        </div>
       </div>
       {backups === undefined ? (
         <div className="font-mono text-[11px] text-faint">loading…</div>
@@ -3514,19 +3552,37 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
                   <Download className="h-3.5 w-3.5" />
                 </button>
                 {b.status === "done" && b.id && (
-                  <button
-                    className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-accent disabled:opacity-40"
-                    title={canWrite ? "Restore to a new database" : "requires databases:write"}
-                    disabled={!canWrite}
-                    onClick={() => {
-                      setRestoring(b);
-                      setRestoreKey(`${db.key}-r${Date.now().toString(36)}`);
-                      setRestoreErr(undefined);
-                      setRestored(undefined);
-                    }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
+                  <>
+                    <Confirm
+                      trigger={
+                        <button
+                          className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-warn disabled:opacity-40"
+                          title={canWrite ? "Revert this database to the backup" : "requires databases:write"}
+                          disabled={!canWrite || db.status !== "active"}
+                        >
+                          <Undo2 className="h-3.5 w-3.5" />
+                        </button>
+                      }
+                      title={`Revert ${db.database} to this backup?`}
+                      desc="The dump is restored and swapped into the live database. Active connections are closed and the current state is kept as a snapshot."
+                      confirmLabel="Revert"
+                      destructive
+                      onConfirm={() => revert.mutate(b.id)}
+                    />
+                    <button
+                      className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-accent disabled:opacity-40"
+                      title={canWrite ? "Restore to a new database" : "requires databases:write"}
+                      disabled={!canWrite}
+                      onClick={() => {
+                        setRestoring(b);
+                        setRestoreKey(`${db.key}-r${Date.now().toString(36)}`);
+                        setRestoreErr(undefined);
+                        setRestored(undefined);
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  </>
                 )}
               </span>
             </div>
@@ -3592,3 +3648,183 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
   );
 }
 
+
+
+
+
+function SnapshotsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
+  const qc = useQueryClient();
+  const { data: snaps } = useQuery({
+    queryKey: ["snapshots", db.key],
+    queryFn: () => get(`/v1/databases/${db.key}/snapshots`),
+  });
+  const [label, setLabel] = useState("");
+  const create = useMutation({
+    mutationFn: () => post(`/v1/databases/${db.key}/snapshots`, { label: label.trim() || undefined }),
+    onSuccess: () => {
+      setLabel("");
+      toast.success("Snapshot created");
+    },
+    onError: (e: any) => toast.error("Snapshot failed", { description: e.message }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["snapshots", db.key] }),
+  });
+  const revert = useMutation({
+    mutationFn: (id: string) => post(`/v1/databases/${db.key}/snapshots/${id}/restore`, {}),
+    onSuccess: (r: any) => {
+      r.warning
+        ? toast.warning(r.warning)
+        : toast.success("Database reverted. Previous state kept as a snapshot.");
+      qc.invalidateQueries({ queryKey: ["snapshots", db.key] });
+      qc.invalidateQueries({ queryKey: ["database", db.key] });
+    },
+    onError: (e: any) => toast.error("Revert failed", { description: e.message }),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => del(`/v1/databases/${db.key}/snapshots/${id}`),
+    onSuccess: () => {
+      toast.success("Snapshot deleted");
+      qc.invalidateQueries({ queryKey: ["snapshots", db.key] });
+    },
+    onError: (e: any) => toast.error("Delete failed", { description: e.message }),
+  });
+
+  return (
+    <Card className="p-5">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+        <Camera className="h-3.5 w-3.5 text-accent/70" /> Snapshots
+      </div>
+      <p className="mb-4 text-[12px] text-muted">
+        Instant point-in-time copies of this database on the same server. Reverting swaps the snapshot into the
+        live database and keeps the current state as a snapshot. Active connections are closed during the copy.
+      </p>
+      <div className="mb-4 flex items-end gap-2">
+        <div className="flex-1">
+          <Field label="Label">
+            <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="before migration" maxLength={80} />
+          </Field>
+        </div>
+        <Button
+          variant="outline"
+          disabled={!canWrite || db.status !== "active" || create.isPending}
+          title={canWrite ? undefined : "requires databases:write"}
+          onClick={() => create.mutate()}
+        >
+          <Plus className="h-3.5 w-3.5" /> {create.isPending ? "Creating…" : "Create snapshot"}
+        </Button>
+      </div>
+      {snaps === undefined ? (
+        <div className="font-mono text-[11px] text-faint">loading…</div>
+      ) : snaps.length === 0 ? (
+        <Empty icon={<Camera className="h-5 w-5" />} title="No snapshots" hint="Create a snapshot to capture the current state for an instant revert." />
+      ) : (
+        <div className="divide-y divide-line/60">
+          {snaps.map((s: any) => (
+            <div key={s.id} className="flex items-center gap-3 py-2 font-mono text-[11px]">
+              <span className="min-w-0 flex-1 truncate text-muted" title={s.label}>{s.label}</span>
+              <span className="text-faint">{new Date(s.createdAt).toLocaleString()}</span>
+              <span className="text-faint">{s.sizeBytes != null ? fmtBytes(s.sizeBytes) : "-"}</span>
+              {s.missing === true && <Badge tone="bad">missing</Badge>}
+              {s.missing === undefined && <Badge tone="neutral">server offline</Badge>}
+              <span className="flex items-center gap-1">
+                <Confirm
+                  trigger={
+                    <button
+                      className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-warn disabled:opacity-40"
+                      title={canWrite ? "Revert database to this snapshot" : "requires databases:write"}
+                      disabled={!canWrite || db.status !== "active" || s.missing === true || revert.isPending}
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                    </button>
+                  }
+                  title={`Revert ${db.database} to "${s.label}"?`}
+                  desc="The snapshot replaces the live database immediately. Active connections are closed and the current state is kept as a new snapshot."
+                  confirmLabel="Revert"
+                  destructive
+                  onConfirm={() => revert.mutate(s.id)}
+                />
+                <Confirm
+                  trigger={
+                    <button
+                      className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-danger disabled:opacity-40"
+                      title={canWrite ? "Delete snapshot" : "requires databases:write"}
+                      disabled={!canWrite || remove.isPending}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  }
+                  title={`Delete snapshot "${s.label}"?`}
+                  desc="The snapshot copy on the server is dropped. This cannot be undone."
+                  confirmLabel="Delete"
+                  destructive
+                  onConfirm={() => remove.mutate(s.id)}
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function InsightsPanel({ db }: { db: any }) {
+  const { data: insights, error } = useQuery({
+    queryKey: ["insights", db.key],
+    queryFn: () => get(`/v1/databases/${db.key}/insights`),
+    retry: false,
+  });
+  if (error)
+    return (
+      <Card className="p-5">
+        <Empty icon={<Gauge className="h-5 w-5" />} title="Insights unavailable" hint={(error as any)?.message ?? "could not load query stats"} />
+      </Card>
+    );
+  if (!insights)
+    return (
+      <Card className="p-5">
+        <SkeletonRows n={4} />
+      </Card>
+    );
+  const stats = insights.stats;
+  return (
+    <div className="space-y-4">
+      {stats && (
+        <div className="grid gap-3 sm:grid-cols-4">
+          <Stat label="Cache hit" value={stats.cacheHitPct != null ? `${stats.cacheHitPct}%` : "-"} icon={<Gauge className="h-4 w-4" />} />
+          <Stat label="Commits" value={stats.commits.toLocaleString()} icon={<Check className="h-4 w-4" />} />
+          <Stat label="Rollbacks" value={stats.rollbacks.toLocaleString()} icon={<Undo2 className="h-4 w-4" />} />
+          <Stat label="Deadlocks" value={stats.deadlocks.toLocaleString()} icon={<AlertTriangle className="h-4 w-4" />} />
+        </div>
+      )}
+      <Card className="p-5">
+        <div className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <Gauge className="h-3.5 w-3.5 text-accent/70" /> Top statements by total time
+        </div>
+        {!insights.installed ? (
+          <Empty
+            icon={<Puzzle className="h-5 w-5" />}
+            title="pg_stat_statements not installed"
+            hint="Enable the pg_stat_statements extension on this database from the Extensions tab to collect per-query timing."
+          />
+        ) : insights.queries.length === 0 ? (
+          <Empty icon={<Gauge className="h-5 w-5" />} title="No statement stats yet" hint="pg_stat_statements has not recorded any queries for this database." />
+        ) : (
+          <Table head={["Query", "Calls", "Mean", "Max", "Total", "Rows"]}>
+            {insights.queries.map((q: any) => (
+              <tr key={q.queryId}>
+                <td className="max-w-xl px-4 py-2.5">
+                  <span className="block truncate font-mono text-[11px] text-muted" title={q.query}>{q.query}</span>
+                </td>
+                <td className="px-4 py-2.5 font-mono text-[11px] text-text">{q.calls.toLocaleString()}</td>
+                <td className="px-4 py-2.5 font-mono text-[11px] text-text">{q.meanMs.toLocaleString()} ms</td>
+                <td className="px-4 py-2.5 font-mono text-[11px] text-text">{q.maxMs.toLocaleString()} ms</td>
+                <td className="px-4 py-2.5 font-mono text-[11px] text-text">{q.totalMs.toLocaleString()} ms</td>
+                <td className="px-4 py-2.5 font-mono text-[11px] text-faint">{q.rows.toLocaleString()}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Card>
+    </div>
+  );
+}

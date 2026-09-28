@@ -152,11 +152,13 @@ function GrantGroup({ title, icon, resources, selected, onChange, disabled }: {
             return (
               <div key={resource.key} className="flex items-center gap-3 px-4 py-3">
                 <span className="min-w-0 flex-1"><span className="block truncate text-[13px] text-text">{resource.label}</span><span className="mt-0.5 block truncate text-[11px] text-faint">{resource.detail}</span></span>
-                <Select value={level} disabled={disabled} onChange={(event) => onChange(resource, event.target.value)} className="w-40">
-                  <option value="none">{resource.type === "database" && resource.serverDefault !== "none" ? `Use server access (${resource.serverDefault})` : "No direct grant"}</option>
-                  <option value="read" disabled={resource.type === "database" && resource.serverDefault === "write"}>Add read access</option>
-                  <option value="write">Add write access</option>
-                </Select>
+                <div className="w-40 shrink-0">
+                  <Select value={level} disabled={disabled} onChange={(event) => onChange(resource, event.target.value)}>
+                    <option value="none">{resource.type === "database" && resource.serverDefault !== "none" ? `Use server access (${resource.serverDefault})` : "No direct grant"}</option>
+                    <option value="read" disabled={resource.type === "database" && resource.serverDefault === "write"}>Add read access</option>
+                    <option value="write">Add write access</option>
+                  </Select>
+                </div>
               </div>
             );
           })}

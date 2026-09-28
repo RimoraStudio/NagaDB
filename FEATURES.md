@@ -44,6 +44,11 @@ Status of the NagaDB control plane. `[x]` shipped, `[ ]` pending.
 - [x] Scheduled maintenance jobs (vacuum/analyze interval runner)
 - [x] Import CSV into existing table
 - [x] Scheduled backups (jobs support a `backup` kind, pg_dump to the backups dir)
+- [x] Default daily backup on provision/adopt (7-day retention, keep 7)
+- [x] Revert in place from a backup (restore to temp db, atomic name swap, pre-revert state kept as snapshot)
+- [x] Snapshots: instant physical copies (CREATE DATABASE ... TEMPLATE), labeled, delete, missing detection
+- [x] Instant revert from a snapshot (rename swap, current state preserved as auto-snapshot)
+- [x] Query insights per database (pg_stat_statements top statements + commits/rollbacks/cache-hit/deadlocks)
 
 ## Database users / roles
 

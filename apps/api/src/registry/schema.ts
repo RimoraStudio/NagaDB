@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const orgs = sqliteTable("orgs", {
   id: text("id").primaryKey(),
@@ -207,6 +207,21 @@ export const backups = sqliteTable("backups", {
   createdBy: text("created_by"),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
 });
+
+export const snapshots = sqliteTable(
+  "snapshots",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull(),
+    serverId: text("server_id").notNull(),
+    databaseId: text("database_id").notNull(),
+    label: text("label").notNull(),
+    physicalName: text("physical_name").notNull(), // clone database on the server
+    sizeBytes: integer("size_bytes"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [index("snapshots_db_ts").on(t.databaseId, t.createdAt)],
+);
 
 export const sessions = sqliteTable("sessions", {
   token: text("token").primaryKey(),
