@@ -241,7 +241,15 @@ export class ServersService {
       .select()
       .from(schema.databases)
       .where(and(eq(schema.databases.serverId, id), ne(schema.databases.status, "deprovisioned")));
-    if (live.length) throw new ApiError(409, "SERVER_IN_USE", "server has non-deprovisioned databases");
+    if (live.length)
+      throw new ApiError(
+        409,
+        "SERVER_IN_USE",
+        `server has non-deprovisioned databases: ${live
+          .slice(0, 5)
+          .map((t) => (t.parentId ? `${t.key} (branch)` : t.key))
+          .join(", ")}${live.length > 5 ? ` +${live.length - 5} more` : ""}`,
+      );
     await db.delete(schema.servers).where(eq(schema.servers.id, s.id));
   }
 

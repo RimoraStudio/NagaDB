@@ -3481,6 +3481,14 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? "download failed");
       }
+      const picker = (window as any).showSaveFilePicker as
+        | ((opts: { suggestedName: string }) => Promise<{ createWritable: () => Promise<WritableStream> }>)
+        | undefined;
+      if (picker && res.body) {
+        const handle = await picker({ suggestedName: file });
+        await res.body.pipeTo(await handle.createWritable());
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -3489,7 +3497,7 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
       a.click();
       URL.revokeObjectURL(url);
     } catch (e: any) {
-      toast.error(e.message);
+      if (e?.name !== "AbortError") toast.error(e.message);
     }
   };
 
