@@ -510,7 +510,26 @@ export class DatabasesService {
   async backup(orgId: string, key: string, actorId?: string) {
     const { t, s } = await this.getActive(orgId, key);
     if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "backup is postgres only");
-    const r = await performBackup({ orgId, server: s, database: t.database, key: t.key, createdBy: actorId });
+    const [job] = await db
+      .select()
+      .from(schema.jobs)
+      .where(
+        and(
+          eq(schema.jobs.orgId, orgId),
+          eq(schema.jobs.serverId, s.id),
+          eq(schema.jobs.database, t.database),
+          eq(schema.jobs.kind, "backup"),
+        ),
+      );
+    const r = await performBackup({
+      orgId,
+      server: s,
+      database: t.database,
+      key: t.key,
+      createdBy: actorId,
+      keepLast: job?.keepLast,
+      retentionDays: job?.retentionDays,
+    });
     if (r.offloadError)
       await this.notifications.notify(orgId, {
         kind: "backup",

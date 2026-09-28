@@ -116,7 +116,7 @@ export async function performBackup(opts: {
       .update(schema.backups)
       .set({ status: "done", sizeBytes, error: offloadError ? `offload failed: ${offloadError}` : null })
       .where(eq(schema.backups.id, id));
-    await pruneBackups(opts.orgId, s.id, opts.database, opts.keepLast ?? 5, opts.retentionDays ?? 30);
+    await pruneBackups(opts.orgId, s.id, opts.database, opts.keepLast ?? 7, opts.retentionDays ?? 7);
     return { id, file, sizeBytes, offloadError };
   } catch (e) {
     const pw = decrypt(s.adminPasswordEnc);
