@@ -28,10 +28,11 @@ export function DatabaseDetailPage() {
     queryKey: ["database", key],
     queryFn: () => get(`/v1/databases/${key}`),
   });
-  const canWrite = useCan("databases:write", { serverId: database?.serverId });
+  const canWrite = useCan("databases:write", { serverId: database?.serverId, dbKey: key });
+  const canReadServer = useCan("servers:read", { serverId: database?.serverId });
   const { data: imports } = useQuery({
-    queryKey: ["imports", database?.serverId],
-    queryFn: () => get(`/v1/imports?serverId=${database.serverId}`),
+    queryKey: ["imports", database?.serverId, database?.database],
+    queryFn: () => get(`/v1/imports?serverId=${database.serverId}&database=${encodeURIComponent(database.database)}`),
     enabled: !!database && tab === "settings",
     refetchInterval: 3000,
   });
@@ -67,12 +68,12 @@ export function DatabaseDetailPage() {
   const { data: svDbs } = useQuery({
     queryKey: ["svdbs", database?.serverId],
     queryFn: () => get(`/v1/servers/${database.serverId}/databases`),
-    enabled: !!database && (tab === "overview" || tab === "branches"),
+    enabled: !!database && canReadServer && (tab === "overview" || tab === "branches"),
   });
   const { data: activity } = useQuery({
     queryKey: ["svactivity", database?.serverId],
     queryFn: () => get(`/v1/servers/${database.serverId}/activity`),
-    enabled: !!database && (tab === "activity" || tab === "overview"),
+    enabled: !!database && canReadServer && (tab === "activity" || tab === "overview"),
     refetchInterval: 5000,
   });
   const { data: dbMetrics } = useQuery({

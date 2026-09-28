@@ -22,7 +22,7 @@ export class DatabasesController {
   @Post()
   async create(@Req() req: Request, @Res() res: Response, @Body() body: unknown) {
     const input = provisionDatabaseSchema.parse(body);
-    requireScope(req, "databases:write", { serverId: input.serverId });
+    requireScope(req, "databases:write", { serverId: input.serverId, dbKey: input.key });
     await this.plans.assertCan(req.caller!.orgId, "databases");
     const r = await this.databases.provision(
       req.caller!.orgId,
@@ -45,9 +45,9 @@ export class DatabasesController {
   }
 
   @Get()
-  list(@Req() req: Request, @Query("serverId") serverId?: string, @Query("status") status?: string, @Query("branches") branches?: string) {
-    requireScope(req, "databases:read");
-    return this.databases.list(req.caller!.orgId, { serverId, status, branches: branches === "1" || branches === "true" });
+  async list(@Req() req: Request, @Query("serverId") serverId?: string, @Query("status") status?: string, @Query("branches") branches?: string) {
+    const rows = await this.databases.list(req.caller!.orgId, { serverId, status, branches: branches === "1" || branches === "true" });
+    return rows.filter((database) => scopeAllows(req.caller!.scopes, "databases:read", { serverId: database.serverId, dbKey: database.key }));
   }
 
   @Get(":key/branches")
@@ -79,12 +79,14 @@ export class DatabasesController {
   async branch(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
     const b = (body ?? {}) as { key?: string; mode?: string };
     const t = await this.databases.get(req.caller!.orgId, key);
+    const branchKey = String(b.key ?? "");
     requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: branchKey });
     await this.plans.assertCan(req.caller!.orgId, "databases");
     const r = await this.databases.branch(
       req.caller!.orgId,
       key,
-      String(b.key ?? ""),
+      branchKey,
       b.mode as any,
       req.caller!.kind === "user" ? req.caller!.id : undefined,
     );

@@ -217,9 +217,9 @@ export class ImportsService implements OnModuleInit {
     return { jobId: id, status: "running" };
   }
 
-  async list(orgId: string, serverId?: string) {
+  async list(orgId: string, serverId?: string, database?: string) {
     const rows = await db.select().from(schema.importJobs).where(eq(schema.importJobs.orgId, orgId));
-    return rows.filter((j) => !serverId || j.serverId === serverId);
+    return rows.filter((j) => (!serverId || j.serverId === serverId) && (!database || j.database === database));
   }
 
   async get(orgId: string, id: string) {

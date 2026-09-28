@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Post, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { loginSchema } from "@nagadb/shared";
+import { z } from "zod";
 import { AuthService } from "./auth.service.js";
 import { AuditService } from "../audit/audit.service.js";
 import { Public } from "./public.decorator.js";
@@ -40,9 +41,9 @@ export class AuthController {
 
   @Post("switch")
   async switch(@Req() req: Request, @Body() body: unknown) {
-    const orgId = (body as any)?.orgId;
+    const { orgId } = z.object({ orgId: z.string().uuid() }).parse(body);
     const r = await this.auth.switchOrg(req.caller!.id, orgId);
-    await this.audit.log(orgId, "org.switch", r.user.id, undefined, `user:${r.user.id}`);
+    await this.audit.log(req.caller!.orgId, "org.switch", r.user.id, { targetOrgId: orgId }, `user:${r.user.id}`);
     return r;
   }
 }

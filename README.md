@@ -103,7 +103,18 @@ land as a single file in `apps/api/src/engine/` implementing the adapter surface
 - Scheduled maintenance jobs (vacuum/analyze) and backup schedules
 
 ### Platform
-- Organizations, members, and roles: `owner`, `admin`, `member`, `viewer`, `billing`
+- Organizations, members, teams, and roles: `owner`, `admin`, `member`, `viewer`, `billing`; team scopes are additive across team membership
+
+| Role | Access preset |
+|---|---|
+| `owner` | Full organization access, role administration, custom-scope delegation |
+| `admin` | Workspace operations and member management; no billing writes or privileged scope delegation |
+| `member` | Can register servers; receives no resource access unless granted |
+| `viewer` | Read-only access to servers, databases, and imports |
+| `billing` | Billing and audit access |
+
+Server-level read grants cascade as read access to every database on that server. Server-level write grants include read/write access to those databases. Database-level grants apply only to the selected database. Role assignments and custom grants cannot exceed the grantor's effective permissions.
+
 - API keys (`ndb_…`) with fine-grained scopes, including per-resource grants
   (`databases:read@db:mykey`, `servers:write@server:<id>`)
 - Plan limits (servers, databases, seats, API keys, imports, audit retention)
@@ -323,10 +334,11 @@ packages/
   non-deprovisioned databases remain.
 - Admin routes are guarded twice: route-level redirect + `requireAdmin` on every
   endpoint. API keys can never be admin.
-- Disabled users are rejected at login and at session resolution — access dies
-  immediately.
-- KHQR checkout is org-scoped and idempotent; the Bakong verifier never trusts a
-  client-supplied "paid" claim.
+- Disabled users are rejected at login and session resolution. Password resets revoke active sessions.
+- Organization roles are permission presets. `owner` is full access; `admin` lacks billing writes and privileged role/scope delegation. Dedicated `users:roles`, `users:admin`, `users:scopes`, and `users:credentials` permissions guard sensitive member operations.
+- Role and API-key grants are constrained to permissions held by the grantor. Resource-filtered scopes cannot grant global permissions, and wildcard grants must be exact.
+- Owner removal or disable is rejected if it would leave the organization without an active owner.
+- KHQR checkout is org-scoped and idempotent; the Bakong verifier never trusts a client-supplied "paid" claim.
 
 ## Roadmap
 

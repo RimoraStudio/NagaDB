@@ -51,6 +51,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import clsx from "clsx";
+import { scopeAllows, type ScopeName } from "@nagadb/shared";
 
 const NAV_GROUPS = [
   {
@@ -67,6 +68,7 @@ const NAV_GROUPS = [
     label: "Organization",
     items: [
       { to: "/dashboard/users", label: "Members", icon: Users, count: undefined },
+      { to: "/dashboard/teams", label: "Teams", icon: UserCog, count: undefined },
       { to: "/dashboard/clients", label: "API Keys", icon: KeyRound, count: undefined },
       { to: "/dashboard/audit", label: "Audit Log", icon: ListChecks, count: undefined },
       { to: "/dashboard/billing", label: "Billing", icon: CreditCard, count: undefined, billing: true },
@@ -74,6 +76,26 @@ const NAV_GROUPS = [
     ],
   },
 ] as const;
+
+const NAV_SCOPES: Record<string, ScopeName> = {
+  "/dashboard/databases": "databases:read",
+  "/dashboard/imports": "imports:read",
+  "/dashboard/users": "users:read",
+  "/dashboard/teams": "users:read",
+  "/dashboard/clients": "clients:read",
+  "/dashboard/audit": "audit:read",
+};
+
+const hasScope = (granted: string[], scope: string) => granted.some((value) => value === "*" || value === scope || value.startsWith(`${scope}@`));
+const hasNavScope = (granted: string[], scope: ScopeName) => {
+  if (scopeAllows(granted, scope)) return true;
+  const sources = scope === "databases:read"
+    ? ["servers:read@server:", "servers:write@server:", "databases:read@server:", "databases:write@server:", "databases:read@db:", "databases:write@db:"]
+    : scope === "imports:read"
+      ? ["servers:read@server:", "servers:write@server:", "databases:read@server:", "databases:write@server:", "databases:read@db:", "databases:write@db:"]
+      : [];
+  return granted.some((value) => sources.some((prefix) => value.startsWith(prefix)));
+};
 
 const SERVER_NAV = [
   { tab: "overview", label: "Overview", icon: Server },
@@ -451,6 +473,11 @@ export function Layout() {
                 <div className="space-y-0.5">
                   {g.items.filter(
                     (n) =>
+                      (!NAV_SCOPES[n.to] || hasNavScope(me?.caller?.scopes ?? [], NAV_SCOPES[n.to])) &&
+                      (n.to !== "/dashboard/servers" ||
+                        hasScope(me?.caller?.scopes ?? [], "servers:read") ||
+                        hasScope(me?.caller?.scopes ?? [], "servers:write") ||
+                        scopeAllows(me?.caller?.scopes ?? [], "servers:create")) &&
                       (!("billing" in n) ||
                         (!isCommunity() &&
                           me?.caller?.scopes?.some((s: string) => s === "*" || s.startsWith("billing:")))) &&

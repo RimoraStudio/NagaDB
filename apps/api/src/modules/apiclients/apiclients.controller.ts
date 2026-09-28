@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Post, Req } from "@nestjs/common"
 import type { Request } from "express";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { ApiError, createApiClientSchema } from "@nagadb/shared";
+import { ApiError, canDelegateScope, createApiClientSchema } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { AuthService } from "../auth/auth.service.js";
 import { PlanService } from "../plans/plan.service.js";
@@ -41,6 +41,8 @@ export class ApiClientsController {
   async create(@Req() req: Request, @Body() body: unknown) {
     await this.plans.assertCan(req.caller!.orgId, "apiClients");
     const input = createApiClientSchema.parse(body);
+    if (!input.scopes.every((scope) => scope === "*" ? req.caller!.scopes.includes("*") : canDelegateScope(req.caller!.scopes, scope)))
+      throw new ApiError(403, "FORBIDDEN", "API keys cannot receive permissions you do not hold");
     const { key, hash, prefix } = this.auth.newApiKey();
     const [c] = await db
       .insert(schema.apiClients)

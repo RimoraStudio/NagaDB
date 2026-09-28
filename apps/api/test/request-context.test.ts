@@ -2,18 +2,19 @@ import { describe, expect, it } from "vitest";
 import { scopesForRole } from "../src/common/request-context";
 
 describe("scopesForRole", () => {
-  it("owner and admin get the wildcard", () => {
+  it("only owners get the wildcard; admins do not get billing writes", () => {
     expect(scopesForRole("owner")).toEqual(["*"]);
-    expect(scopesForRole("admin")).toEqual(["*"]);
+    expect(scopesForRole("admin")).not.toContain("*");
+    expect(scopesForRole("admin")).toContain("users:write");
+    expect(scopesForRole("admin")).not.toContain("billing:write");
   });
 
-  it("member gets infra read/write but no users/clients/billing write", () => {
+  it("member can register servers but starts with no server or database access", () => {
     const scopes = scopesForRole("member");
-    expect(scopes).toContain("databases:write");
-    expect(scopes).toContain("servers:read");
-    expect(scopes).not.toContain("servers:write");
-    expect(scopes).not.toContain("users:write");
-    expect(scopes).not.toContain("billing:read");
+    expect(scopes).toEqual(["servers:create"]);
+    expect(scopes).not.toContain("servers:read");
+    expect(scopes).not.toContain("databases:read");
+    expect(scopes).not.toContain("databases:write");
   });
 
   it("viewer is read-only", () => {
@@ -33,8 +34,10 @@ describe("scopesForRole", () => {
     expect(scopesForRole("bogus")).toEqual(scopesForRole("viewer"));
   });
 
-  it("appends extra resource grants", () => {
-    const scopes = scopesForRole("viewer", ["databases:write@server:s1"]);
-    expect(scopes[scopes.length - 1]).toBe("databases:write@server:s1");
+  it("appends only valid extra resource grants", () => {
+    const grant = "databases:write@server:00000000-0000-4000-8000-000000000001";
+    const scopes = scopesForRole("viewer", [grant, "*@db:mydb"]);
+    expect(scopes).toContain(grant);
+    expect(scopes).not.toContain("*@db:mydb");
   });
 });

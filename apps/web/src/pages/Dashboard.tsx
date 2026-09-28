@@ -1,384 +1,516 @@
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowRight, Database, FileStack, Plus, Server } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Clock3,
+  Database,
+  FileStack,
+  HardDrive,
+  Plus,
+  Server,
+} from "lucide-react";
+import { scopeAllows } from "@nagadb/shared";
 import { get } from "../api";
-import { PLAN_LIMITS, type Plan } from "@nagadb/shared";
-import { Badge, Button, Card, Empty, PageHeader, SkeletonRows, StatusDot } from "../components/ui";
+import { Badge, Button, Empty, SkeletonRows, StatusDot } from "../components/ui";
 import { fmtBytes } from "./ServerDetail";
 import { EngineIcon, engineIconFor, fmtUptime } from "./Servers";
 
+const sectionLinkClass = "inline-flex shrink-0 items-center gap-1 text-[11px] text-muted transition-colors hover:text-accent";
+
 export function DashboardPage() {
-  const { data: servers, isLoading } = useQuery({ queryKey: ["servers"], queryFn: () => get("/v1/servers") });
-  const { data: databases } = useQuery({ queryKey: ["databases"], queryFn: () => get("/v1/databases") });
-  const { data: metrics } = useQuery({ queryKey: ["metrics"], queryFn: () => get("/v1/metrics"), refetchInterval: 30000 });
-  const { data: audit } = useQuery({ queryKey: ["audit", "recent"], queryFn: () => get("/v1/audit-logs?limit=8") });
-  const { data: imports } = useQuery({ queryKey: ["imports"], queryFn: () => get("/v1/imports") });
-  const { data: users } = useQuery({ queryKey: ["users"], queryFn: () => get("/v1/users") });
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => get("/v1/auth/me") });
+  const scopes: string[] = me?.caller?.scopes ?? [];
+  const scopesReady = Array.isArray(me?.caller?.scopes);
+  const canReadServers = hasScope(scopes, "servers:read");
+  const canReadDatabases = hasScope(scopes, "databases:read");
+  const canReadImports = scopeAllows(scopes, "imports:read");
+  const canReadAudit = scopeAllows(scopes, "audit:read");
+  const canReadUsers = scopeAllows(scopes, "users:read");
+  const canCreateServer = scopeAllows(scopes, "servers:write") || scopes.includes("servers:create");
+
+  const serverQuery = useQuery({
+    queryKey: ["servers"],
+    queryFn: () => get("/v1/servers"),
+    enabled: scopesReady && canReadServers,
+  });
+  const databaseQuery = useQuery({
+    queryKey: ["databases"],
+    queryFn: () => get("/v1/databases"),
+    enabled: scopesReady && canReadDatabases,
+  });
+  const metricsQuery = useQuery({
+    queryKey: ["metrics"],
+    queryFn: () => get("/v1/metrics"),
+    refetchInterval: 30000,
+    enabled: scopesReady && canReadServers,
+  });
+  const auditQuery = useQuery({
+    queryKey: ["audit", "recent"],
+    queryFn: () => get("/v1/audit-logs?limit=8"),
+    enabled: scopesReady && canReadAudit,
+  });
+  const importsQuery = useQuery({
+    queryKey: ["imports"],
+    queryFn: () => get("/v1/imports"),
+    enabled: scopesReady && canReadImports,
+  });
+  const usersQuery = useQuery({
+    queryKey: ["users"],
+    queryFn: () => get("/v1/users"),
+    enabled: scopesReady && canReadUsers && canReadAudit,
+  });
   const { data: org } = useQuery({ queryKey: ["org"], queryFn: () => get("/v1/org") });
-  const { data: clients } = useQuery({ queryKey: ["apiclients"], queryFn: () => get("/v1/apiclients") });
-  const actorLabel = (a: string) => {
-    if (a?.startsWith("user:")) return users?.find((u: any) => `user:${u.id}` === a)?.email ?? a;
-    return a;
-  };
 
-  const serverStatus = (s: any) => metrics?.find((x: any) => x.serverId === s.id)?.status ?? s.status;
-  const metricFor = (s: any) => metrics?.find((x: any) => x.serverId === s.id);
-  const healthy = servers?.filter((s: any) => serverStatus(s) === "ok").length ?? 0;
-  const unhealthy = (servers ?? []).filter((s: any) => serverStatus(s) !== "ok");
-  const failedDbs = (databases ?? []).filter((d: any) => d.status === "failed");
-  const totalSize = metrics?.reduce((n: number, m: any) => n + m.totalSizeBytes, 0) ?? 0;
-  const conns = metrics?.reduce((n: number, m: any) => n + m.activeConnections, 0) ?? 0;
-  const runningImports = (imports ?? []).filter((j: any) => j.status === "running");
-  const activeDbs = (databases ?? []).filter((d: any) => d.status === "active" && !d.parentId);
-  const busyConns = metrics?.reduce((n: number, m: any) => n + (m.busyConnections ?? 0), 0) ?? 0;
-  const maxConns = metrics?.reduce((n: number, m: any) => n + (m.maxConnections ?? 0), 0) ?? 0;
-  const connPct = maxConns ? Math.round((conns / maxConns) * 100) : 0;
-
-  const topDbs = (metrics ?? [])
-    .flatMap((m: any) => (m.topDatabases ?? []).map((d: any) => ({ ...d, serverId: m.serverId })))
+  const servers = Array.isArray(serverQuery.data) ? serverQuery.data : [];
+  const databases = Array.isArray(databaseQuery.data) ? databaseQuery.data : [];
+  const metrics = Array.isArray(metricsQuery.data) ? metricsQuery.data : [];
+  const imports = Array.isArray(importsQuery.data) ? importsQuery.data : [];
+  const auditRows = Array.isArray(auditQuery.data?.rows) ? auditQuery.data.rows : [];
+  const activeDbs = databases.filter((database: any) => database.status === "active" && !database.parentId);
+  const failedDbs = databases.filter((database: any) => database.status === "failed");
+  const runningImports = imports.filter((job: any) => job.status === "running");
+  const metricFor = (server: any) => metrics.find((item: any) => item.serverId === server.id);
+  const serverStatus = (server: any) => metricFor(server)?.status ?? server.status;
+  const healthy = servers.filter((server: any) => serverStatus(server) === "ok").length;
+  const unhealthy = servers.filter((server: any) => serverStatus(server) !== "ok");
+  const totalSize = metrics.reduce((sum: number, item: any) => sum + (item.totalSizeBytes ?? 0), 0);
+  const connections = metrics.reduce((sum: number, item: any) => sum + (item.activeConnections ?? 0), 0);
+  const busyConnections = metrics.reduce((sum: number, item: any) => sum + (item.busyConnections ?? 0), 0);
+  const connectionLimit = metrics.reduce((sum: number, item: any) => sum + (item.maxConnections ?? 0), 0);
+  const connectionPercent = connectionLimit ? Math.min(100, Math.round((connections / connectionLimit) * 100)) : 0;
+  const largestDatabases = metrics
+    .flatMap((item: any) => (item.topDatabases ?? []).map((database: any) => ({ ...database, serverId: item.serverId })))
     .sort((a: any, b: any) => b.sizeBytes - a.sizeBytes)
-    .slice(0, 6);
-  const maxDbSize = topDbs[0]?.sizeBytes ?? 1;
-
-  const limits = org?.org ? PLAN_LIMITS[(org.org.plan as Plan) ?? "free"] : undefined;
-  const usage: { label: string; used: number; max: number }[] = limits
+    .slice(0, 5);
+  const largestSize = largestDatabases[0]?.sizeBytes ?? 1;
+  const usageRows = org?.limits && org?.usage
     ? [
-        { label: "servers", used: servers?.length ?? 0, max: limits.maxServers },
-        { label: "databases", used: activeDbs.length, max: limits.maxDatabases },
-        { label: "members", used: users?.length ?? 0, max: limits.maxSeats },
-        { label: "api keys", used: clients?.length ?? 0, max: limits.maxApiClients },
+        { label: "Servers", used: org.usage.servers, max: org.limits.maxServers },
+        { label: "Databases", used: org.usage.databases, max: org.limits.maxDatabases },
+        { label: "Members", used: org.usage.seats, max: org.limits.maxSeats },
+        { label: "API keys", used: org.usage.apiClients, max: org.limits.maxApiClients },
       ]
     : [];
 
+  const actorLabel = (actor: string) => {
+    if (actor?.startsWith("user:")) {
+      const user = usersQuery.data?.find((item: any) => `user:${item.id}` === actor);
+      return user?.email ?? "Workspace member";
+    }
+    if (actor?.startsWith("client:")) return "API key";
+    return actor || "System";
+  };
+
   return (
-    <div>
-      <PageHeader title="Overview" hint="Fleet health and recent activity across your org.">
-        <div className="mr-2 hidden items-center gap-4 md:flex">
-          <div className="text-right">
-            <div className="font-mono text-[13px] tabular-nums leading-none text-text">
-              {healthy}/{servers?.length ?? 0}
-            </div>
-            <div className="mt-1 text-[9.5px] uppercase tracking-wide text-faint">healthy</div>
+    <div className="w-full space-y-6 pb-10">
+      <section className="flex flex-wrap items-end justify-between gap-5 border-b border-border pb-5">
+        <div>
+          <div className="mb-2 flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.14em] text-faint">
+            <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+            {org?.org?.name ?? "Workspace"}
           </div>
-          <div className="h-7 w-px bg-line" />
-          <div className="text-right">
-            <div className="font-mono text-[13px] tabular-nums leading-none text-text">{activeDbs.length}</div>
-            <div className="mt-1 text-[9.5px] uppercase tracking-wide text-faint">databases</div>
-          </div>
-          <div className="h-7 w-px bg-line" />
-          <div className="text-right">
-            <div className="font-mono text-[13px] tabular-nums leading-none text-text">{fmtBytes(totalSize)}</div>
-            <div className="mt-1 text-[9.5px] uppercase tracking-wide text-faint">size</div>
-          </div>
-          <div className="h-7 w-px bg-line" />
-          <div className="text-right">
-            <div className="font-mono text-[13px] tabular-nums leading-none text-text">{conns}</div>
-            <div className="mt-1 text-[9.5px] uppercase tracking-wide text-faint">conns</div>
-          </div>
-          <div className="h-7 w-px bg-line" />
+          <h1 className="text-[28px] font-semibold leading-none tracking-[-0.04em] text-text sm:text-[34px]">Overview</h1>
+          <p className="mt-2 text-[13px] text-muted">Infrastructure health and activity across your workspace.</p>
         </div>
-        <Link to="/dashboard/servers/new">
-          <Button>
-            <Plus className="h-3.5 w-3.5" /> Add server
-          </Button>
-        </Link>
-      </PageHeader>
+        <div className="flex items-center gap-2">
+          {canReadServers && (
+            <Link to="/dashboard/servers" className="hidden sm:block">
+              <Button variant="outline">View fleet</Button>
+            </Link>
+          )}
+          {canCreateServer && (
+            <Link to="/dashboard/servers/new">
+              <Button><Plus className="h-3.5 w-3.5" /> Add server</Button>
+            </Link>
+          )}
+        </div>
+      </section>
 
       {(unhealthy.length > 0 || failedDbs.length > 0) && (
-        <div className="mb-5 flex items-center gap-3 rounded-lg border border-danger/30 bg-danger/10 px-4 py-2.5 text-[13px] text-danger">
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-[13px] text-danger">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>
-            {[
-              unhealthy.length ? `${unhealthy.length} server${unhealthy.length === 1 ? "" : "s"} unreachable` : "",
-              failedDbs.length ? `${failedDbs.length} database${failedDbs.length === 1 ? "" : "s"} failed` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
+          <span className="font-medium">Needs attention</span>
+          {unhealthy.length > 0 && <span>{unhealthy.length} server{unhealthy.length === 1 ? "" : "s"} unreachable</span>}
+          {failedDbs.length > 0 && <span>{failedDbs.length} database{failedDbs.length === 1 ? "" : "s"} failed</span>}
         </div>
       )}
 
-      <div className="grid grid-cols-3 items-start gap-4">
-        <div className="col-span-2 space-y-4">
-          <Card className="p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Servers</span>
-              <Link to="/dashboard/servers" className="inline-flex items-center gap-1 text-[11px] text-faint transition-colors hover:text-accent">
-                View all <ArrowRight className="h-3 w-3" />
-              </Link>
-            </div>
-            {isLoading ? (
-              <SkeletonRows n={3} />
-            ) : !servers?.length ? (
+      <section aria-label="Workspace metrics" className="grid grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface xl:grid-cols-4 xl:divide-y-0">
+        <Metric
+          icon={<Server className="h-4 w-4" />}
+          label="Healthy servers"
+          value={canReadServers ? serverQuery.isPending ? null : serverQuery.isError ? "Unavailable" : `${healthy} / ${servers.length}` : "Restricted"}
+          detail={canReadServers && !serverQuery.isPending ? serverQuery.isError ? "Fleet data unavailable" : servers.length === 1 ? "1 registered" : `${servers.length} registered` : "Fleet status"}
+          loading={canReadServers && serverQuery.isPending}
+          status={canReadServers && servers.length > 0 ? healthy === servers.length ? "ok" : "bad" : "unknown"}
+        />
+        <Metric
+          icon={<Database className="h-4 w-4" />}
+          label="Active databases"
+          value={canReadDatabases ? databaseQuery.isPending ? null : databaseQuery.isError ? "Unavailable" : activeDbs.length : "Restricted"}
+          detail={canReadDatabases && !databaseQuery.isPending ? databaseQuery.isError ? "Inventory unavailable" : `${databases.length} total managed` : "Database inventory"}
+          loading={canReadDatabases && databaseQuery.isPending}
+        />
+        <Metric
+          icon={<HardDrive className="h-4 w-4" />}
+          label="Storage used"
+          value={canReadServers ? metricsQuery.isPending ? null : metricsQuery.isError ? "Unavailable" : fmtBytes(totalSize) : "Restricted"}
+          detail={canReadServers && !metricsQuery.isPending ? metricsQuery.isError ? "Metrics unavailable" : "Across visible servers" : "Live server metrics"}
+          loading={canReadServers && metricsQuery.isPending}
+        />
+        <Metric
+          icon={<Activity className="h-4 w-4" />}
+          label="Connections"
+          value={canReadServers ? metricsQuery.isPending ? null : metricsQuery.isError ? "Unavailable" : connections : "Restricted"}
+          detail={canReadServers && !metricsQuery.isPending ? metricsQuery.isError ? "Metrics unavailable" : `${busyConnections} busy · ${connectionLimit ? `${connectionLimit} max` : "capacity unknown"}` : "Current sessions"}
+          loading={canReadServers && metricsQuery.isPending}
+          meter={canReadServers && !metricsQuery.isPending && connectionLimit > 0 ? connectionPercent : undefined}
+          danger={connectionPercent > 80}
+        />
+      </section>
+
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(320px,0.85fr)]">
+        <div className="min-w-0 space-y-5">
+          <Panel
+            title="Server fleet"
+            subtitle="Connection health and capacity"
+            action={canReadServers ? <Link to="/dashboard/servers" className={sectionLinkClass}>All servers <ArrowRight className="h-3.5 w-3.5" /></Link> : undefined}
+          >
+            {!canReadServers ? (
+              <AccessNote />
+            ) : serverQuery.isPending ? (
+              <SkeletonRows n={4} />
+            ) : serverQuery.isError ? (
+              <RetryNotice message="Servers could not be loaded." onRetry={() => void serverQuery.refetch()} />
+            ) : !servers.length ? (
               <Empty
-                icon={<Server className="h-6 w-6" />}
-                title="No servers registered"
-                hint="Register a Postgres server to start provisioning databases."
-                action={
-                  <Link to="/dashboard/servers/new">
-                    <Button>
-                      <Plus className="h-3.5 w-3.5" /> Add server
-                    </Button>
-                  </Link>
-                }
+                icon={<Server className="h-5 w-5" />}
+                title="Your fleet is ready to grow"
+                hint="Add a Postgres server to start managing databases here."
+                action={canCreateServer ? <Link to="/dashboard/servers/new"><Button><Plus className="h-3.5 w-3.5" /> Add server</Button></Link> : undefined}
               />
             ) : (
-              <div className="-mx-2 divide-y divide-line/50">
-                {servers.map((s: any) => {
-                  const m = metricFor(s);
-                  const st = serverStatus(s);
+              <div className="divide-y divide-border/70">
+                {servers.slice(0, 6).map((server: any) => {
+                  const metric = metricFor(server);
+                  const status = serverStatus(server);
+                  const ok = status === "ok";
                   return (
                     <Link
-                      key={s.id}
+                      key={server.id}
                       to="/dashboard/servers/$id"
-                      params={{ id: s.id }}
+                      params={{ id: server.id }}
                       search={{ tab: "overview" }}
-                      className="flex items-center gap-3 px-2 py-2.5 transition-colors hover:bg-surface2/60"
+                      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3.5 first:pt-1 last:pb-1 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
                     >
-                      <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-surface2">
-                        {engineIconFor(s.engine) ? (
-                          <EngineIcon icon={engineIconFor(s.engine)!} className="h-3.5 w-3.5" />
-                        ) : (
-                          <Server className="h-3.5 w-3.5 text-muted" />
-                        )}
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface2 text-muted transition-colors group-hover:border-accent/30 group-hover:text-accent">
+                          {engineIconFor(server.engine) ? <EngineIcon icon={engineIconFor(server.engine)!} className="h-4 w-4" /> : <Server className="h-4 w-4" />}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-medium text-text">{server.name}</span>
+                            <StatusDot status={ok ? "ok" : status === "unreachable" ? "bad" : "unknown"} live={ok} />
+                          </span>
+                          <span className="mt-1 block truncate font-mono text-[10.5px] text-faint">{server.host}:{server.port}</span>
+                        </span>
+                      </div>
+                      <span className="flex items-center gap-1.5 text-[11px] text-muted">
+                        {ok ? <CheckCircle2 className="h-3.5 w-3.5 text-accent" /> : <AlertTriangle className="h-3.5 w-3.5 text-danger" />}
+                        {ok ? "Healthy" : status === "unreachable" ? "Unreachable" : "Unknown"}
                       </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[12.5px] font-medium">{s.name}</span>
-                          <StatusDot status={st === "ok" ? "ok" : st === "unreachable" ? "bad" : "unknown"} live={st === "ok"} />
-                        </div>
-                        <div className="truncate font-mono text-[10.5px] text-faint">
-                          {s.host}:{s.port}
-                          {m?.uptimeSeconds !== undefined && ` · up ${fmtUptime(m.uptimeSeconds)}`}
-                        </div>
-                      </div>
-                      <div className="hidden shrink-0 items-center gap-4 font-mono text-[11px] tabular-nums text-muted sm:flex">
-                        <span>{s.databaseCount} db</span>
-                        <span>{m ? fmtBytes(m.totalSizeBytes) : "—"}</span>
-                        <span className="w-14 text-right">{m ? `${m.busyConnections ?? 0} conns` : "—"}</span>
-                      </div>
-                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-faint" />
+                      <span className="col-span-2 flex items-center gap-4 pl-12 font-mono text-[10.5px] tabular-nums text-faint sm:col-span-1 sm:pl-0">
+                        <span>{server.databaseCount ?? 0} db</span>
+                        <span>{metric ? fmtBytes(metric.totalSizeBytes) : "Metrics pending"}</span>
+                        {metric?.uptimeSeconds !== undefined && <span className="hidden md:inline">up {fmtUptime(metric.uptimeSeconds)}</span>}
+                        <ArrowRight className="ml-auto h-3.5 w-3.5 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-accent sm:hidden" />
+                      </span>
                     </Link>
                   );
                 })}
-              </div>
-            )}
-          </Card>
-
-          <Card className="p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Databases</span>
-              <Link to="/dashboard/databases" className="inline-flex items-center gap-1 text-[11px] text-faint transition-colors hover:text-accent">
-                View all <ArrowRight className="h-3 w-3" />
-              </Link>
-            </div>
-            {!databases ? (
-              <SkeletonRows n={3} />
-            ) : !activeDbs.length ? (
-              <div className="text-[13px] text-muted">No databases provisioned yet.</div>
-            ) : (
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                {activeDbs.slice(0, 9).map((d: any) => {
-                  const eng = servers?.find((s: any) => s.id === d.serverId)?.engine ?? "postgres";
-                  return (
-                  <Link
-                    key={d.key}
-                    to="/dashboard/databases/$key"
-                    params={{ key: d.key }}
-                    search={{ tab: "overview" }}
-                    className="group flex items-center gap-2.5 rounded-md border border-line/60 bg-surface2/40 px-2.5 py-2 transition-colors hover:border-accent/40 hover:bg-surface2"
-                  >
-                    <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-surface">
-                      {engineIconFor(eng) ? (
-                        <EngineIcon icon={engineIconFor(eng)!} className="h-3.5 w-3.5" />
-                      ) : (
-                        <Database className="h-3.5 w-3.5 text-muted transition-colors group-hover:text-accent" />
-                      )}
-                      <span className="absolute -bottom-0.5 -right-0.5 flex [&_.status-dot]:h-2 [&_.status-dot]:w-2 [&_.status-dot]:ring-2 [&_.status-dot]:ring-panel">
-                        <StatusDot status="ok" live />
-                      </span>
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-[11.5px] font-medium text-text transition-colors group-hover:text-accent">
-                        {d.key}
-                      </div>
-                      <div className="truncate text-[10px] text-faint">
-                        {d.serverName}
-                        {d.branchCount > 0 && ` · ${d.branchCount} branch${d.branchCount === 1 ? "" : "es"}`}
-                      </div>
-                    </div>
-                  </Link>
-                  );
-                })}
-                {activeDbs.length > 9 && (
-                  <Link
-                    to="/dashboard/databases"
-                    className="flex items-center justify-center rounded-md border border-dashed border-line px-2.5 py-2 font-mono text-[10.5px] text-faint transition-colors hover:border-accent/40 hover:text-accent"
-                  >
-                    +{activeDbs.length - 9} more
+                {servers.length > 6 && (
+                  <Link to="/dashboard/servers" className="flex items-center justify-between pt-3 text-[11px] text-muted transition-colors hover:text-accent">
+                    <span>{servers.length - 6} more server{servers.length - 6 === 1 ? "" : "s"}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 )}
               </div>
             )}
-          </Card>
+          </Panel>
 
-          {topDbs.length > 0 && (
-            <Card className="p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Largest databases</span>
-                <span className="font-mono text-[11px] text-faint">{fmtBytes(totalSize)} total</span>
-              </div>
-              <div className="space-y-2">
-                {topDbs.map((d: any) => {
-                  const srv = servers?.find((s: any) => s.id === d.serverId);
-                  const pct = Math.max(2, Math.round((d.sizeBytes / maxDbSize) * 100));
-                  return (
-                    <div key={`${d.serverId}:${d.name}`}>
-                      <div className="flex items-baseline justify-between gap-3">
-                        <span className="min-w-0 truncate font-mono text-[11.5px] text-text">
-                          {d.name}
-                          <span className="ml-1.5 text-[10px] text-faint">{srv?.name}</span>
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(240px,0.8fr)]">
+            <Panel
+              title="Databases"
+              subtitle="Recently active resources"
+              action={canReadDatabases ? <Link to="/dashboard/databases" className={sectionLinkClass}>Directory <ArrowRight className="h-3.5 w-3.5" /></Link> : undefined}
+            >
+              {!canReadDatabases ? (
+                <AccessNote />
+              ) : databaseQuery.isPending ? (
+                <SkeletonRows n={3} />
+              ) : databaseQuery.isError ? (
+                <RetryNotice message="Databases could not be loaded." onRetry={() => void databaseQuery.refetch()} />
+              ) : !activeDbs.length ? (
+                <div className="rounded-lg border border-dashed border-border2 px-4 py-7 text-center">
+                  <Database className="mx-auto mb-2 h-5 w-5 text-faint" />
+                  <p className="text-[12px] font-medium text-text">No active databases yet</p>
+                  <p className="mt-1 text-[11px] text-muted">Provision one from a registered server.</p>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {activeDbs.slice(0, 6).map((database: any) => {
+                    const engine = servers.find((server: any) => server.id === database.serverId)?.engine ?? "postgres";
+                    return (
+                      <Link
+                        key={database.key}
+                        to="/dashboard/databases/$key"
+                        params={{ key: database.key }}
+                        search={{ tab: "overview" }}
+                        className="group flex min-w-0 items-center gap-3 rounded-lg px-2 py-2.5 transition-colors hover:bg-surface2/70"
+                      >
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface2">
+                          {engineIconFor(engine) ? <EngineIcon icon={engineIconFor(engine)!} className="h-3.5 w-3.5" /> : <Database className="h-3.5 w-3.5 text-muted" />}
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted">{fmtBytes(d.sizeBytes)}</span>
-                      </div>
-                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-surface3">
-                        <div className="h-full rounded-full bg-accent/50" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </Card>
-          )}
-        </div>
-
-        <div className="space-y-4">
-          {runningImports.length > 0 && (
-            <Card className="flex items-center justify-between border-warn/30 bg-warn/5 p-3.5">
-              <div className="flex items-center gap-2.5 text-[13px]">
-                <FileStack className="h-4 w-4 text-warn" />
-                <span>{runningImports.length} import{runningImports.length === 1 ? "" : "s"} running</span>
-              </div>
-              <Link to="/dashboard/imports" className="inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-accent">
-                View <ArrowRight className="h-3 w-3" />
-              </Link>
-            </Card>
-          )}
-
-          <Card className="p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Activity</span>
-              <Link to="/dashboard/audit" className="text-[11px] text-faint transition-colors hover:text-accent">
-                Audit log
-              </Link>
-            </div>
-            {!audit ? (
-              <SkeletonRows n={4} />
-            ) : !audit.rows.length ? (
-              <div className="text-[13px] text-muted">No events yet.</div>
-            ) : (
-              <div className="relative space-y-0">
-                {audit.rows.map((l: any, i: number) => (
-                  <div key={l.id} className="relative flex gap-2.5 pb-3 last:pb-0">
-                    {i < audit.rows.length - 1 && (
-                      <span className="absolute left-[3px] top-3 h-full w-px bg-line/70" />
-                    )}
-                    <span className="mt-1.5 h-[7px] w-[7px] shrink-0 rounded-full bg-surface3 ring-2 ring-panel" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-[11px] text-muted">
-                        <span className="text-faint">{actorLabel(l.actor)}</span> {l.action}{" "}
-                        <span className="text-faint">{l.target}</span>
-                      </div>
-                      <div className="mt-0.5 font-mono text-[9.5px] text-faint">
-                        {new Date(l.createdAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          {maxConns > 0 && (
-            <Card className="p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Connection pool</span>
-                <span className={connPct > 80 ? "font-mono text-[11px] text-danger" : "font-mono text-[11px] text-muted"}>
-                  {connPct}%
-                </span>
-              </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface3">
-                <div
-                  className={connPct > 80 ? "h-full rounded-full bg-danger" : "h-full rounded-full bg-accent/70"}
-                  style={{ width: `${Math.min(100, connPct)}%` }}
-                />
-              </div>
-              <div className="mt-2 flex items-center justify-between font-mono text-[10.5px] text-faint">
-                <span>{busyConns} busy · {conns} open</span>
-                <span>max {maxConns}</span>
-              </div>
-            </Card>
-          )}
-
-          {usage.length > 0 && (
-            <Card className="p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Plan usage</span>
-                <Badge tone="neutral">{org?.org?.plan ?? "free"}</Badge>
-              </div>
-              <div className="space-y-2.5">
-                {usage.map((u) => {
-                  const inf = u.max >= Number.MAX_SAFE_INTEGER;
-                  const pct = inf ? 0 : Math.min(100, Math.round((u.used / u.max) * 100));
-                  return (
-                    <div key={u.label}>
-                      <div className="flex items-baseline justify-between">
-                        <span className="text-[11.5px] text-muted">{u.label}</span>
-                        <span className="font-mono text-[10.5px] tabular-nums text-faint">
-                          {u.used}{inf ? "" : `/${u.max}`}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-mono text-[11.5px] font-medium text-text group-hover:text-accent">{database.key}</span>
+                          <span className="mt-0.5 block truncate text-[10.5px] text-faint">{database.serverName}{database.branchCount > 0 ? ` · ${database.branchCount} branch${database.branchCount === 1 ? "" : "es"}` : ""}</span>
                         </span>
-                      </div>
-                      {!inf && (
-                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-surface3">
-                          <div
-                            className={pct > 80 ? "h-full rounded-full bg-danger" : pct > 60 ? "h-full rounded-full bg-warn" : "h-full rounded-full bg-accent/60"}
-                            style={{ width: `${pct}%` }}
-                          />
+                        <StatusDot status="ok" live />
+                        <ArrowRight className="h-3.5 w-3.5 text-faint transition-colors group-hover:text-accent" />
+                      </Link>
+                    );
+                  })}
+                  {activeDbs.length > 6 && <Link to="/dashboard/databases" className="block px-2 pt-2 text-[11px] text-muted hover:text-accent">View {activeDbs.length - 6} more</Link>}
+                </div>
+              )}
+            </Panel>
+
+            <Panel title="Largest databases" subtitle={canReadServers && !metricsQuery.isPending ? `${fmtBytes(totalSize)} total storage` : "Storage by database"}>
+              {!canReadServers ? (
+                <AccessNote />
+              ) : metricsQuery.isPending ? (
+                <SkeletonRows n={4} />
+              ) : metricsQuery.isError ? (
+                <RetryNotice message="Storage metrics could not be loaded." onRetry={() => void metricsQuery.refetch()} />
+              ) : !largestDatabases.length ? (
+                <p className="py-5 text-center text-[12px] text-muted">No storage metrics available yet.</p>
+              ) : (
+                <div className="space-y-4">
+                  {largestDatabases.map((database: any, index: number) => {
+                    const server = servers.find((item: any) => item.id === database.serverId);
+                    const width = Math.max(3, Math.round((database.sizeBytes / largestSize) * 100));
+                    return (
+                      <div key={`${database.serverId}:${database.name}`}>
+                        <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                          <span className="min-w-0 truncate font-mono text-[11px] text-text">
+                            <span className="mr-2 text-faint">0{index + 1}</span>{database.name}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-muted">{fmtBytes(database.sizeBytes)}</span>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </Card>
-          )}
+                        <div className="h-1 overflow-hidden rounded-full bg-surface3">
+                          <div className="h-full rounded-full bg-accent/70" style={{ width: `${width}%` }} />
+                        </div>
+                        {server?.name && <div className="mt-1 text-[10px] text-faint">{server.name}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+          </div>
+        </div>
 
-          <Card className="p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Imports</span>
-              <Link to="/dashboard/imports" className="text-[11px] text-faint transition-colors hover:text-accent">
-                View all
-              </Link>
-            </div>
-            {!imports ? (
-              <SkeletonRows n={2} />
-            ) : !(imports ?? []).length ? (
-              <div className="text-[13px] text-muted">No imports yet.</div>
+        <aside className="min-w-0 space-y-5">
+          <Panel
+            title="Recent activity"
+            subtitle="Changes across your organization"
+            action={canReadAudit ? <Link to="/dashboard/audit" className={sectionLinkClass}>Audit log <ArrowRight className="h-3.5 w-3.5" /></Link> : undefined}
+          >
+            {!canReadAudit ? (
+              <AccessNote />
+            ) : auditQuery.isPending ? (
+              <SkeletonRows n={5} />
+            ) : auditQuery.isError ? (
+              <RetryNotice message="Activity could not be loaded." onRetry={() => void auditQuery.refetch()} />
+            ) : !auditRows.length ? (
+              <div className="py-5 text-center">
+                <Activity className="mx-auto mb-2 h-5 w-5 text-faint" />
+                <p className="text-[12px] font-medium text-text">Nothing has happened yet</p>
+                <p className="mt-1 text-[11px] text-muted">Workspace changes will appear here.</p>
+              </div>
             ) : (
-              <div className="space-y-1.5">
-                {(imports ?? []).slice(0, 4).map((j: any) => (
-                  <div key={j.id} className="flex items-center justify-between gap-3">
-                    <span className="min-w-0 truncate font-mono text-[11px] text-muted">
-                      {j.sourceHost} <span className="text-faint">→</span> {j.database}
+              <div className="relative">
+                {auditRows.map((entry: any, index: number) => (
+                  <div key={entry.id} className="relative flex gap-3 pb-4 last:pb-0">
+                    {index < auditRows.length - 1 && <span className="absolute bottom-0 left-[6px] top-3 w-px bg-border" />}
+                    <span className="relative z-10 mt-1 flex h-3 w-3 shrink-0 items-center justify-center rounded-full border border-accent/50 bg-surface text-accent">
+                      <span className="h-1 w-1 rounded-full bg-accent" />
                     </span>
-                    <Badge tone={j.status === "completed" ? "ok" : j.status === "failed" ? "bad" : "warn"}>{j.status}</Badge>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11.5px] leading-5 text-text">
+                        <span className="font-medium">{actorLabel(entry.actor)}</span>
+                        <span className="text-muted"> {String(entry.action).replaceAll(".", " ")} </span>
+                      </p>
+                      <p className="truncate font-mono text-[10px] text-faint">{entry.target}</p>
+                      <p className="mt-1 flex items-center gap-1 text-[10px] text-faint"><Clock3 className="h-3 w-3" />{timeAgo(entry.createdAt)}</p>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
-          </Card>
-        </div>
+          </Panel>
+
+          {canReadImports && (
+            <Panel
+              title="Import activity"
+              subtitle={runningImports.length ? `${runningImports.length} transfer${runningImports.length === 1 ? "" : "s"} in progress` : "Recent data transfers"}
+              action={<Link to="/dashboard/imports" className={sectionLinkClass}>All imports <ArrowRight className="h-3.5 w-3.5" /></Link>}
+            >
+              {importsQuery.isPending ? (
+                <SkeletonRows n={3} />
+              ) : importsQuery.isError ? (
+                <RetryNotice message="Imports could not be loaded." onRetry={() => void importsQuery.refetch()} />
+              ) : !imports.length ? (
+                <div className="flex items-center gap-3 py-2">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-surface2 text-faint"><FileStack className="h-4 w-4" /></span>
+                  <div><p className="text-[12px] font-medium text-text">No imports yet</p><p className="mt-0.5 text-[11px] text-muted">Completed and running transfers show here.</p></div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {imports.slice(0, 4).map((job: any) => (
+                    <div key={job.id} className="flex min-w-0 items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[10.5px] text-text">{job.sourceHost}<ArrowRight className="mx-1 inline h-3 w-3 text-faint" />{job.database}</div>
+                        <div className="mt-1 text-[10px] text-faint">{timeAgo(job.createdAt)}</div>
+                      </div>
+                      <Badge tone={job.status === "completed" ? "ok" : job.status === "failed" ? "bad" : "warn"}>{job.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Panel>
+          )}
+
+          <Panel
+            title="Plan capacity"
+            subtitle={org?.effectivePlan ? `${org.effectivePlan} plan` : "Current resource usage"}
+            action={<Link to="/dashboard/org" className={sectionLinkClass}>Workspace <ArrowRight className="h-3.5 w-3.5" /></Link>}
+          >
+            {!org ? (
+              <SkeletonRows n={4} />
+            ) : !usageRows.length ? (
+              <p className="text-[12px] text-muted">Usage details are unavailable right now.</p>
+            ) : (
+              <div className="space-y-4">
+                {usageRows.map((row) => {
+                  const unlimited = row.max >= Number.MAX_SAFE_INTEGER;
+                  const percent = unlimited ? 0 : Math.min(100, Math.round((row.used / row.max) * 100));
+                  const tone = percent > 80 ? "bg-danger" : percent > 60 ? "bg-warn" : "bg-accent/70";
+                  return (
+                    <div key={row.label}>
+                      <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                        <span className="text-[11.5px] text-muted">{row.label}</span>
+                        <span className="font-mono text-[10.5px] tabular-nums text-faint">{row.used}{unlimited ? "" : ` / ${row.max}`}</span>
+                      </div>
+                      {!unlimited && <div className="h-1 overflow-hidden rounded-full bg-surface3"><div className={`h-full rounded-full ${tone}`} style={{ width: `${percent}%` }} /></div>}
+                    </div>
+                  );
+                })}
+                {connectionLimit > 0 && (
+                  <div className="border-t border-border pt-3">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="flex items-center gap-1.5 text-muted"><Activity className="h-3.5 w-3.5" />Connection pool</span>
+                      <span className={`font-mono tabular-nums ${connectionPercent > 80 ? "text-danger" : "text-faint"}`}>{connectionPercent}%</span>
+                    </div>
+                    <div className="h-1 overflow-hidden rounded-full bg-surface3"><div className={`h-full rounded-full ${connectionPercent > 80 ? "bg-danger" : "bg-accent/70"}`} style={{ width: `${connectionPercent}%` }} /></div>
+                    <p className="mt-1.5 font-mono text-[10px] text-faint">{busyConnections} busy · {connections} open · {connectionLimit} max</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </Panel>
+        </aside>
       </div>
     </div>
   );
+}
+
+function hasScope(granted: string[], scope: string) {
+  return granted.some((value) => value === "*" || value === scope || value.startsWith(`${scope}@`));
+}
+
+function Metric({
+  icon,
+  label,
+  value,
+  detail,
+  loading,
+  status,
+  meter,
+  danger,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: ReactNode;
+  detail: string;
+  loading?: boolean;
+  status?: "ok" | "bad" | "unknown";
+  meter?: number;
+  danger?: boolean;
+}) {
+  return (
+    <div className="min-w-0 px-4 py-4 sm:px-5 sm:py-5">
+      <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.12em] text-faint">
+        <span className={danger ? "text-danger" : "text-accent"}>{icon}</span>{label}
+        {status && <StatusDot status={status} live={status === "ok"} />}
+      </div>
+      <div className="mt-3 font-mono text-[24px] font-medium leading-none tracking-[-0.04em] tabular-nums text-text sm:text-[28px]">
+        {loading ? <span className="skeleton inline-block h-7 w-20 align-middle" /> : value}
+      </div>
+      <p className="mt-2 truncate text-[10.5px] text-muted">{detail}</p>
+      {meter !== undefined && <div className="mt-3 h-1 overflow-hidden rounded-full bg-surface3"><div className={`h-full rounded-full ${danger ? "bg-danger" : "bg-accent/70"}`} style={{ width: `${meter}%` }} /></div>}
+    </div>
+  );
+}
+
+function Panel({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="min-w-0 rounded-xl border border-border bg-surface px-4 py-4 sm:px-5 sm:py-5">
+      <header className="mb-4 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[13px] font-semibold tracking-tight text-text">{title}</h2>
+          {subtitle && <p className="mt-1 truncate text-[10.5px] text-faint">{subtitle}</p>}
+        </div>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function AccessNote() {
+  return <p className="rounded-lg bg-surface2/60 px-3 py-3 text-[11.5px] text-muted">This information is not available for your role.</p>;
+}
+
+function RetryNotice({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-danger/20 bg-danger/5 px-3 py-3">
+      <p className="flex items-center gap-2 text-[11.5px] text-muted"><AlertTriangle className="h-3.5 w-3.5 shrink-0 text-danger" />{message}</p>
+      <button type="button" onClick={onRetry} className="shrink-0 text-[11px] font-medium text-text underline decoration-border2 underline-offset-4 transition-colors hover:text-accent">Retry</button>
+    </div>
+  );
+}
+
+function timeAgo(value: string | Date) {
+  const seconds = Math.max(0, (Date.now() - new Date(value).getTime()) / 1000);
+  if (!Number.isFinite(seconds)) return "time unavailable";
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`;
+  return new Date(value).toLocaleDateString("en-GB");
 }

@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
-import { post } from "../api";
+import { scopeAllows } from "@nagadb/shared";
+import { toast } from "sonner";
+import { get, post } from "../api";
 import { Button, Card, Field, Input, PageHeader, Select } from "../components/ui";
 import { ENGINE_CHOICES, EngineIcon, parseConnString } from "./Servers";
 
@@ -13,15 +15,24 @@ export function NewServerPage() {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [error, setError] = useState<string>();
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => get("/v1/auth/me") });
   const [engineId, setEngineId] = useState("postgres");
   const [parsed, setParsed] = useState<ReturnType<typeof parseConnString>>(null);
   const [connStr, setConnStr] = useState("");
   const meta = ENGINE_CHOICES.find((e) => e.id === engineId)!;
+  const canSetDefault = scopeAllows(me?.caller?.scopes ?? [], "servers:write");
   const formRef = useRef<HTMLFormElement>(null);
   const create = useMutation({
     mutationFn: (b: any) => post("/v1/servers", b),
     onSuccess: (s: any) => {
+      const grant = `servers:write@server:${s.id}`;
+      qc.setQueryData(["me"], (current: any) =>
+        current?.caller
+          ? { ...current, caller: { ...current.caller, scopes: current.caller.scopes.includes("*") ? current.caller.scopes : [...current.caller.scopes, grant] } }
+          : current,
+      );
       qc.invalidateQueries({ queryKey: ["servers"] });
+      qc.invalidateQueries({ queryKey: ["metrics"] });
       navigate({ to: "/dashboard/servers/$id", params: { id: s.id }, search: { tab: "overview" } });
     },
     onError: (e: any) => setError(`${e.message} (${e.code ?? ""})`),
@@ -175,9 +186,11 @@ export function NewServerPage() {
                 <Input name="size" placeholder="db.t3.micro" />
               </Field>
             </div>
-            <label className="flex items-center gap-2 text-[13px] text-muted">
-              <input type="checkbox" name="isDefault" className="accent-[#3ddc84]" /> Default server for new databases
-            </label>
+            {canSetDefault && (
+              <label className="flex items-center gap-2 text-[13px] text-muted">
+                <input type="checkbox" name="isDefault" className="accent-[#3ddc84]" /> Default server for new databases
+              </label>
+            )}
           </div>
 
           {error && (

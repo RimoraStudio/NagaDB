@@ -1,4 +1,4 @@
-import type { ScopeName } from "@nagadb/shared";
+import { ROLE_SCOPES, isValidScope } from "@nagadb/shared";
 
 export interface Caller {
   kind: "client" | "user";
@@ -16,35 +16,7 @@ declare module "express" {
   }
 }
 
-export const ADMIN_SCOPES = ["*"];
-export const VIEWER_SCOPES: ScopeName[] = [
-  "servers:read",
-  "databases:read",
-  "imports:read",
-  "audit:read",
-  "users:read",
-  "clients:read",
-];
-export const MEMBER_SCOPES: ScopeName[] = [
-  "servers:read",
-  "databases:read",
-  "databases:write",
-  "imports:read",
-  "imports:write",
-  "users:read",
-  "clients:read",
-];
-export const BILLING_SCOPES: ScopeName[] = ["billing:read", "billing:write", "users:read", "audit:read"];
-
-/** Base scopes by role. `extra` adds per-resource grants like "databases:write@server:<id>" */
 export function scopesForRole(role: string, extra: string[] = []): string[] {
-  const base =
-    role === "owner" || role === "admin"
-      ? ADMIN_SCOPES
-      : role === "member"
-        ? MEMBER_SCOPES
-        : role === "billing"
-          ? BILLING_SCOPES
-          : VIEWER_SCOPES;
-  return [...base, ...extra];
+  const base = ROLE_SCOPES[role as keyof typeof ROLE_SCOPES] ?? ROLE_SCOPES.viewer;
+  return [...base, ...extra.filter((scope) => scope !== "*" && isValidScope(scope))];
 }

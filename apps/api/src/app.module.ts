@@ -14,6 +14,7 @@ import { ImportsService } from "./modules/imports/imports.service.js";
 import { ImportsController } from "./modules/imports/imports.controller.js";
 import { ApiClientsController } from "./modules/apiclients/apiclients.controller.js";
 import { UsersController } from "./modules/users/users.controller.js";
+import { TeamsController } from "./modules/users/teams.controller.js";
 import { OrgsController } from "./modules/orgs/orgs.controller.js";
 import { AdminController } from "./modules/admin/admin.controller.js";
 import { NotificationsService } from "./modules/notifications/notifications.service.js";
@@ -34,6 +35,7 @@ import { ErrorFilter } from "./common/error.filter.js";
     ImportsController,
     ApiClientsController,
     UsersController,
+    TeamsController,
     AdminController,
     NotificationsController,
     HostsController,

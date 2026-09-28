@@ -22,6 +22,9 @@ import { DatabasesPage } from "./pages/Databases";
 import { DatabaseDetailPage } from "./pages/DatabaseDetail";
 import { ImportsPage } from "./pages/Imports";
 import { UsersPage } from "./pages/Users";
+import { TeamsPage, TeamDetailPage } from "./pages/Teams";
+import { UserDetailPage } from "./pages/UserDetail";
+import { AccessEditorPage } from "./pages/AccessEditor";
 import { ClientsPage } from "./pages/Clients";
 import { AuditPage } from "./pages/Audit";
 import { OrgPage } from "./pages/Org";
@@ -97,6 +100,10 @@ const databaseDetailRoute = createRoute({
 });
 const importsRoute = createRoute({ getParentRoute: () => appRoute, path: "/imports", component: ImportsPage });
 const usersRoute = createRoute({ getParentRoute: () => appRoute, path: "/users", component: UsersPage });
+const userDetailRoute = createRoute({ getParentRoute: () => appRoute, path: "/users/$id", component: UserDetailPage });
+const teamsRoute = createRoute({ getParentRoute: () => appRoute, path: "/teams", component: TeamsPage });
+const teamDetailRoute = createRoute({ getParentRoute: () => appRoute, path: "/teams/$id", component: TeamDetailPage });
+const accessEditorRoute = createRoute({ getParentRoute: () => appRoute, path: "/access/$type/$id", component: AccessEditorPage });
 const clientsRoute = createRoute({ getParentRoute: () => appRoute, path: "/clients", component: ClientsPage });
 const auditRoute = createRoute({ getParentRoute: () => appRoute, path: "/audit", component: AuditPage });
 const orgRoute = createRoute({ getParentRoute: () => appRoute, path: "/org", component: OrgPage });
@@ -166,6 +173,10 @@ const router = createRouter({
       databaseDetailRoute,
       importsRoute,
       usersRoute,
+      userDetailRoute,
+      teamsRoute,
+      teamDetailRoute,
+      accessEditorRoute,
       clientsRoute,
       auditRoute,
       orgRoute,

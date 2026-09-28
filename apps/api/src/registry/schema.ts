@@ -29,6 +29,40 @@ export const users = sqliteTable(
   (t) => [uniqueIndex("users_org_email").on(t.orgId, t.email)],
 );
 
+export const teams = sqliteTable(
+  "teams",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull().references(() => orgs.id),
+    name: text("name").notNull(),
+    description: text("description"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [uniqueIndex("teams_org_name").on(t.orgId, t.name)],
+);
+
+export const teamMembers = sqliteTable(
+  "team_members",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id").notNull().references(() => teams.id),
+    userId: text("user_id").notNull().references(() => users.id),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [uniqueIndex("team_members_team_user").on(t.teamId, t.userId)],
+);
+
+export const teamScopes = sqliteTable(
+  "team_scopes",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id").notNull().references(() => teams.id),
+    scope: text("scope").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [uniqueIndex("team_scopes_team_scope").on(t.teamId, t.scope)],
+);
+
 export const apiClients = sqliteTable("api_clients", {
   id: text("id").primaryKey(),
   orgId: text("org_id")

@@ -655,10 +655,11 @@ export class ServersService {
     await engineFor(s.engine).dropRole(connOf(s), name);
   }
 
-  async metrics(orgId: string) {
+  async metrics(orgId: string, visibleServerIds?: string[]) {
     const rows = await db.select().from(schema.servers).where(eq(schema.servers.orgId, orgId));
+    const visible = visibleServerIds ? rows.filter((server) => visibleServerIds.includes(server.id)) : rows;
     return Promise.all(
-      rows.map(async (s) => {
+      visible.map(async (s) => {
         try {
           const stats = await engineFor(s.engine).serverStats(connOf(s));
           return { serverId: s.id, ...stats, status: "ok" };

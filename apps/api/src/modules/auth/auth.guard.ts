@@ -7,7 +7,7 @@ import {
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import type { Request } from "express";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ApiError, scopeAllows, type ScopeName } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { AuthService } from "./auth.service.js";
@@ -62,9 +62,34 @@ export class AuthGuard implements CanActivate {
       ctx.getHandler(),
       ctx.getClass(),
     ]);
-    const targetServer =
-      typeof req.params.id === "string" ? req.params.id : ((req.body as any)?.serverId as string | undefined);
-    if (required && !scopeAllows(caller.scopes, required, { serverId: targetServer })) {
+    let targetServerId =
+      typeof req.params.id === "string" ? req.params.id :
+      typeof (req.body as any)?.serverId === "string" ? (req.body as any).serverId :
+      typeof req.query.serverId === "string" ? req.query.serverId : undefined;
+    let targetDatabaseKey = typeof req.params.key === "string" ? req.params.key : undefined;
+    let databaseName = req.params.name ?? (req.body as any)?.database ?? req.query.database;
+    if (required?.startsWith("imports:") && typeof req.params.id === "string") {
+      const [job] = await db
+        .select({ serverId: schema.importJobs.serverId, database: schema.importJobs.database })
+        .from(schema.importJobs)
+        .where(and(eq(schema.importJobs.id, req.params.id), eq(schema.importJobs.orgId, caller.orgId)));
+      if (job) {
+        targetServerId = job.serverId;
+        databaseName = job.database;
+      }
+    }
+    if (targetServerId && !targetDatabaseKey && typeof databaseName === "string") {
+      const [managed] = await db
+        .select({ key: schema.databases.key })
+        .from(schema.databases)
+        .where(and(
+          eq(schema.databases.orgId, caller.orgId),
+          eq(schema.databases.serverId, targetServerId),
+          eq(schema.databases.database, databaseName),
+        ));
+      targetDatabaseKey = managed?.key;
+    }
+    if (required && !scopeAllows(caller.scopes, required, { serverId: targetServerId, dbKey: targetDatabaseKey })) {
       throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
     }
     return true;

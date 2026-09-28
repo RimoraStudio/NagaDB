@@ -4,14 +4,17 @@ import { Link } from "@tanstack/react-router";
 import { ArrowRight, Plus, RefreshCw, Server } from "lucide-react";
 import { siPostgresql, siMysql, siMariadb, siMongodb, siRedis } from "simple-icons";
 import clsx from "clsx";
+import { scopeAllows } from "@nagadb/shared";
 import { get, post } from "../api";
 import { Button, Card, Empty, PageHeader, SkeletonRows, StatusDot } from "../components/ui";
 import { fmtBytes } from "./ServerDetail";
 
 export function ServersPage() {
   const qc = useQueryClient();
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => get("/v1/auth/me") });
   const { data, isLoading } = useQuery({ queryKey: ["servers"], queryFn: () => get("/v1/servers") });
   const { data: metrics } = useQuery({ queryKey: ["metrics"], queryFn: () => get("/v1/metrics"), refetchInterval: 30000 });
+  const canCreateServer = scopeAllows(me?.caller?.scopes ?? [], "servers:create");
   const [testing, setTesting] = useState<string>();
 
   const test = useMutation({
@@ -53,11 +56,13 @@ export function ServersPage() {
           </div>
           <div className="h-7 w-px bg-line" />
         </div>
-        <Link to="/dashboard/servers/new">
-          <Button>
-            <Plus className="h-3.5 w-3.5" /> Add server
-          </Button>
-        </Link>
+        {canCreateServer && (
+          <Link to="/dashboard/servers/new">
+            <Button>
+              <Plus className="h-3.5 w-3.5" /> Add server
+            </Button>
+          </Link>
+        )}
       </PageHeader>
 
       {isLoading ? (
@@ -65,15 +70,15 @@ export function ServersPage() {
       ) : !data?.length ? (
         <Empty
           icon={<Server className="h-6 w-6" />}
-          title="No servers registered"
-          hint="Register a Postgres server to start provisioning isolated databases and roles."
-          action={
+          title="No servers available"
+          hint={canCreateServer ? "You can register a server. An organization admin must grant access before you can manage it." : "Ask an organization admin to grant you access to a server."}
+          action={canCreateServer ? (
             <Link to="/dashboard/servers/new">
               <Button>
                 <Plus className="h-3.5 w-3.5" /> Add server
               </Button>
             </Link>
-          }
+          ) : undefined}
         />
       ) : (
         <div className="space-y-2">

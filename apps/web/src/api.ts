@@ -57,5 +57,6 @@ export const get = <T = any>(p: string) => api<T>(p);
 export const post = <T = any>(p: string, body?: unknown) =>
   api<T>(p, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 export const patch = <T = any>(p: string, body: unknown) => api<T>(p, { method: "PATCH", body: JSON.stringify(body) });
+export const put = <T = any>(p: string, body: unknown) => api<T>(p, { method: "PUT", body: JSON.stringify(body) });
 export const del = <T = any>(p: string, body?: unknown) =>
   api<T>(p, { method: "DELETE", body: body === undefined ? undefined : JSON.stringify(body) });

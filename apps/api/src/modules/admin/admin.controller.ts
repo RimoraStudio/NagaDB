@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { ApiError, PLANS, PLAN_PRICES, type Plan, type PlanLimits } from "@nagadb/shared";
+import { ApiError, PLANS, PLAN_PRICES, scopeAllows, type Plan, type PlanLimits } from "@nagadb/shared";
 import { planLimits } from "../plans/plan.service.js";
 import { db, schema } from "../../registry/db.js";
 import { hashPassword } from "../../common/crypto.js";
@@ -82,9 +82,12 @@ export class AdminController {
   }
 
   @Get("metrics")
-  @RequireScope("servers:read")
-  metrics(@Req() req: Request) {
-    return this.servers.metrics(req.caller!.orgId);
+  async metrics(@Req() req: Request) {
+    const servers = await this.servers.list(req.caller!.orgId);
+    const visibleIds = servers
+      .filter((server) => scopeAllows(req.caller!.scopes, "servers:read", { serverId: server.id }))
+      .map((server) => server.id);
+    return this.servers.metrics(req.caller!.orgId, visibleIds);
   }
 
   /* ---- platform admin (instance-level, is_admin users only) ---- */

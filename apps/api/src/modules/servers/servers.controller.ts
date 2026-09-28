@@ -1,6 +1,8 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req } from "@nestjs/common";
 import type { Request } from "express";
+import { and, eq, isNull } from "drizzle-orm";
 import { ApiError, createServerSchema, createRawDatabaseSchema, createDbUserSchema, scopeAllows } from "@nagadb/shared";
+import { db, schema } from "../../registry/db.js";
 import { RequireScope } from "../auth/scopes.decorator.js";
 import { ServersService } from "./servers.service.js";
 import { DatabasesService } from "../databases/databases.service.js";
@@ -18,20 +20,66 @@ export class ServersController {
     private databasesSvc: DatabasesService,
   ) {}
 
+  private async grantCreatorAccess(req: Request, serverId: string) {
+    const grant = `servers:write@server:${serverId}`;
+    if (scopeAllows(req.caller!.scopes, "servers:write", { serverId })) return;
+    if (req.caller!.kind === "user") {
+      await db.transaction(async (tx) => {
+        const [user] = await tx
+          .select()
+          .from(schema.users)
+          .where(and(eq(schema.users.id, req.caller!.id), eq(schema.users.orgId, req.caller!.orgId), isNull(schema.users.disabledAt)));
+        if (!user) throw new ApiError(403, "FORBIDDEN", "server creator account is no longer active");
+        const current = user.extraScopes ? (JSON.parse(user.extraScopes) as string[]) : [];
+        if (current.includes(grant)) return;
+        const [updated] = await tx
+          .update(schema.users)
+          .set({ extraScopes: JSON.stringify([...current, grant]) })
+          .where(and(
+            eq(schema.users.id, user.id),
+            eq(schema.users.orgId, user.orgId),
+            user.extraScopes ? eq(schema.users.extraScopes, user.extraScopes) : isNull(schema.users.extraScopes),
+            isNull(schema.users.disabledAt),
+          ))
+          .returning({ id: schema.users.id });
+        if (!updated) throw new ApiError(409, "VALIDATION_ERROR", "server access changed during creation; reload and retry");
+      });
+      return;
+    }
+    await db.transaction(async (tx) => {
+      const [client] = await tx
+        .select()
+        .from(schema.apiClients)
+        .where(and(eq(schema.apiClients.id, req.caller!.id), eq(schema.apiClients.orgId, req.caller!.orgId), isNull(schema.apiClients.revokedAt)));
+      if (!client) throw new ApiError(403, "FORBIDDEN", "API key was revoked during server creation");
+      const current = JSON.parse(client.scopes) as string[];
+      if (current.includes(grant)) return;
+      const [updated] = await tx
+        .update(schema.apiClients)
+        .set({ scopes: JSON.stringify([...current, grant]) })
+        .where(and(eq(schema.apiClients.id, client.id), eq(schema.apiClients.scopes, client.scopes), isNull(schema.apiClients.revokedAt)))
+        .returning({ id: schema.apiClients.id });
+      if (!updated) throw new ApiError(409, "VALIDATION_ERROR", "API key scopes changed during creation; retry");
+    });
+  }
+
   @Post()
-  @RequireScope("servers:write")
+  @RequireScope("servers:create")
   async create(@Req() req: Request, @Body() body: unknown) {
     await this.plans.assertCan(req.caller!.orgId, "servers");
     const input = createServerSchema.parse(body);
+    if (input.isDefault && !scopeAllows(req.caller!.scopes, "servers:write"))
+      throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
     const s = await this.servers.create(req.caller!.orgId, input);
-    await this.audit.log(req.caller!.orgId, "server.create", s.id, { host: s.host }, actor(req));
+    await this.grantCreatorAccess(req, s.id);
+    await this.audit.log(req.caller!.orgId, "server.create", s.id, { host: s.host, creatorAccess: true }, actor(req));
     return s;
   }
 
   @Get()
-  @RequireScope("servers:read")
-  list(@Req() req: Request) {
-    return this.servers.list(req.caller!.orgId);
+  async list(@Req() req: Request) {
+    const rows = await this.servers.list(req.caller!.orgId);
+    return rows.filter((server) => scopeAllows(req.caller!.scopes, "servers:read", { serverId: server.id }));
   }
 
   @Get(":id")
@@ -131,11 +179,15 @@ export class ServersController {
     const managed = await this.databasesSvc.findManaged(req.caller!.orgId, id, name);
     if (!scopeAllows(req.caller!.scopes, "databases:write", { serverId: id, dbKey: managed?.key }))
       throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
-    await this.plans.assertCan(req.caller!.orgId, "databases");
     const b = (body ?? {}) as { targetKey?: unknown; key?: unknown; newDatabase?: unknown };
+    const targetKey = typeof b.targetKey === "string" ? b.targetKey : typeof b.key === "string" ? b.key : undefined;
+    if (targetKey && !scopeAllows(req.caller!.scopes, "databases:write", { serverId: id, dbKey: targetKey }))
+      throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
+    if (b.newDatabase === true && !scopeAllows(req.caller!.scopes, "databases:write", { serverId: id }))
+      throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
+    await this.plans.assertCan(req.caller!.orgId, "databases");
     const r = await this.databasesSvc.restoreBackup(req.caller!.orgId, id, name, backupId, {
-      targetKey:
-        typeof b.targetKey === "string" ? b.targetKey : typeof b.key === "string" ? b.key : undefined,
+      targetKey,
       newDatabase: b.newDatabase === true,
       actorId: req.caller!.kind === "user" ? req.caller!.id : undefined,
     });
@@ -192,7 +244,7 @@ export class ServersController {
   }
 
   @Get(":id/databases/:name/tables")
-  @RequireScope("servers:read")
+  @RequireScope("databases:read")
   tables(@Req() req: Request, @Param("id") id: string, @Param("name") name: string) {
     return this.servers.tables(req.caller!.orgId, id, name);
   }
@@ -204,7 +256,7 @@ export class ServersController {
   }
 
   @Get(":id/databases/:name/schemas")
-  @RequireScope("servers:read")
+  @RequireScope("databases:read")
   schemas(@Req() req: Request, @Param("id") id: string, @Param("name") name: string) {
     return this.servers.schemas(req.caller!.orgId, id, name);
   }
@@ -277,7 +329,7 @@ export class ServersController {
   }
 
   @Get(":id/databases/:name/extensions")
-  @RequireScope("servers:read")
+  @RequireScope("databases:read")
   extensions(@Req() req: Request, @Param("id") id: string, @Param("name") name: string) {
     return this.servers.extensions(req.caller!.orgId, id, name);
   }
@@ -318,13 +370,13 @@ export class ServersController {
   }
 
   @Get(":id/databases/:name/tables/:table")
-  @RequireScope("servers:read")
+  @RequireScope("databases:read")
   describeTable(@Req() req: Request, @Param("id") id: string, @Param("name") name: string, @Param("table") table: string) {
     return this.servers.describeTable(req.caller!.orgId, id, name, table);
   }
 
   @Get(":id/databases/:name/tables/:table/rows")
-  @RequireScope("servers:read")
+  @RequireScope("databases:read")
   tableRows(
     @Req() req: Request,
     @Param("id") id: string,
@@ -430,7 +482,7 @@ export class ServersController {
   }
 
   @Get(":id/query/history")
-  @RequireScope("servers:read")
+  @RequireScope("databases:read")
   sqlHistory(@Req() req: Request, @Param("id") id: string, @Query("database") database?: string) {
     return this.servers.sqlHistory(req.caller!.orgId, id, database);
   }
@@ -492,10 +544,12 @@ export class ServersController {
     @Body() body: unknown,
   ) {
     const b = (body ?? {}) as { database?: string; args?: Record<string, unknown> };
+    const database = b.database ?? "postgres";
+    const managed = await this.databasesSvc.findManaged(req.caller!.orgId, id, database);
     if ((await this.servers.opDanger(req.caller!.orgId, id, op)) !== "safe" &&
-        !scopeAllows(req.caller!.scopes, "databases:write", { serverId: id }))
+        !scopeAllows(req.caller!.scopes, "databases:write", { serverId: id, dbKey: managed?.key }))
       throw new ForbiddenException({ error: "forbidden", code: "FORBIDDEN" });
-    const r = await this.servers.runOp(req.caller!.orgId, id, op, b.database, b.args);
+    const r = await this.servers.runOp(req.caller!.orgId, id, op, database, b.args);
     if (r.danger !== "safe")
       await this.audit.log(req.caller!.orgId, "op.run", op, { serverId: id, database: b.database }, actor(req));
     return { result: r.result };

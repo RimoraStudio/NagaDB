@@ -1,6 +1,6 @@
 import { Injectable, UnauthorizedException } from "@nestjs/common";
 import { createHash, randomBytes } from "node:crypto";
-import { eq, and, isNull, lt, gt } from "drizzle-orm";
+import { eq, and, inArray, isNull, lt, gt } from "drizzle-orm";
 import { ApiError } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { Caller, scopesForRole } from "../../common/request-context.js";
@@ -64,10 +64,11 @@ export class AuthService {
 
   async switchOrg(userId: string, orgId: string) {
     const [me] = await db.select().from(schema.users).where(eq(schema.users.id, userId));
+    if (!me || me.disabledAt) throw new UnauthorizedException({ error: "user not found", code: "UNAUTHORIZED" });
     const [target] = await db
       .select()
       .from(schema.users)
-      .where(and(eq(schema.users.email, me?.email ?? ""), eq(schema.users.orgId, orgId), isNull(schema.users.disabledAt)));
+      .where(and(eq(schema.users.email, me.email), eq(schema.users.orgId, orgId), isNull(schema.users.disabledAt)));
     if (!target) throw new UnauthorizedException({ error: "no membership in that org", code: "FORBIDDEN" });
     return { token: await this.createSession(target.id), user: { id: target.id, email: target.email, role: target.role, orgId: target.orgId } };
   }
@@ -81,7 +82,24 @@ export class AuthService {
     const [user] = await db.select().from(schema.users).where(eq(schema.users.id, s.userId));
     if (!user || user.disabledAt) return null;
     const extra = user.extraScopes ? (JSON.parse(user.extraScopes) as string[]) : [];
-    return { kind: "user", id: user.id, orgId: user.orgId, role: user.role, email: user.email, isAdmin: user.isAdmin, scopes: scopesForRole(user.role, extra) };
+    const memberships = await db.select({ teamId: schema.teamMembers.teamId }).from(schema.teamMembers).where(eq(schema.teamMembers.userId, user.id));
+    const teamIds = memberships.map((m) => m.teamId);
+    const teams = teamIds.length
+      ? await db.select({ id: schema.teams.id }).from(schema.teams).where(and(eq(schema.teams.orgId, user.orgId), inArray(schema.teams.id, teamIds)))
+      : [];
+    const teamIdsInOrg = teams.map((t) => t.id);
+    const teamGrants = teamIdsInOrg.length
+      ? (await db.select({ scope: schema.teamScopes.scope }).from(schema.teamScopes).where(inArray(schema.teamScopes.teamId, teamIdsInOrg))).map((x) => x.scope)
+      : [];
+    return {
+      kind: "user",
+      id: user.id,
+      orgId: user.orgId,
+      role: user.role,
+      email: user.email,
+      isAdmin: user.isAdmin,
+      scopes: scopesForRole(user.role, [...extra, ...teamGrants]),
+    };
   }
 
   async logout(token: string) {

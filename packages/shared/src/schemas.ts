@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DATABASE_KEY_RE, IDENT_RE } from "./identifiers";
+import { isValidScope } from "./scopes";
 
 export const createOrgSchema = z.object({
   name: z.string().min(1).max(80),
@@ -65,7 +66,7 @@ export const createImportSchema = z.object({
 
 export const createApiClientSchema = z.object({
   name: z.string().min(1).max(80),
-  scopes: z.array(z.string()).min(1),
+  scopes: z.array(z.string().refine(isValidScope, "invalid scope")).min(1).max(50),
 });
 
 export const createUserSchema = z.object({

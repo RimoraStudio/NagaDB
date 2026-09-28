@@ -38,6 +38,21 @@ export async function migrate() {
       created_at INTEGER NOT NULL, disabled_at INTEGER
     );
     CREATE UNIQUE INDEX IF NOT EXISTS users_org_email ON users(org_id, email);
+    CREATE TABLE IF NOT EXISTS teams (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id),
+      name TEXT NOT NULL, description TEXT, created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS teams_org_name ON teams(org_id, name);
+    CREATE TABLE IF NOT EXISTS team_members (
+      id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id),
+      user_id TEXT NOT NULL REFERENCES users(id), created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS team_members_team_user ON team_members(team_id, user_id);
+    CREATE TABLE IF NOT EXISTS team_scopes (
+      id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id),
+      scope TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS team_scopes_team_scope ON team_scopes(team_id, scope);
     CREATE TABLE IF NOT EXISTS api_clients (
       id TEXT PRIMARY KEY, org_id TEXT NOT NULL REFERENCES orgs(id),
       name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, key_prefix TEXT NOT NULL,

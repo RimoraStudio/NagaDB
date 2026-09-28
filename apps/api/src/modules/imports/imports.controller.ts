@@ -56,8 +56,8 @@ export class ImportsController {
 
   @Get()
   @RequireScope("imports:read")
-  list(@Req() req: Request, @Query("serverId") serverId?: string) {
-    return this.imports.list(req.caller!.orgId, serverId);
+  list(@Req() req: Request, @Query("serverId") serverId?: string, @Query("database") database?: string) {
+    return this.imports.list(req.caller!.orgId, serverId, database);
   }
 
   @Get(":id")
