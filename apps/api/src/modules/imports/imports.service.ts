@@ -1,8 +1,14 @@
 import { Injectable, OnModuleInit } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable } from "node:stream";
-import { and, eq } from "drizzle-orm";
+import { createReadStream, createWriteStream } from "node:fs";
+import { unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createInterface } from "node:readline";
+import { and, eq, ne } from "drizzle-orm";
 import { ApiError } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { decrypt } from "../../common/crypto.js";
@@ -13,6 +19,29 @@ import { NotificationsService } from "../notifications/notifications.service.js"
 
 const running = new Map<string, ReturnType<typeof spawn>>();
 const liveLog = new Map<string, string>();
+
+/**
+ * Statements an imported .sql script must never run as server admin:
+ * psql meta-commands that reconnect/shell out, and SQL that can destroy or
+ * escape the target database. pg_dump plain output only needs SET/COPY/DDL.
+ */
+const UNSAFE_SQL_LINE =
+  /(^\s*\\(c|connect|i|ir|include|o|q|!|gexec|setenv|copy)\b|\b(drop|create|alter)\s+database\b|\bdrop\s+schema\s+public\b|\bdrop\s+owned\b|\breassign\s+owned\b|\balter\s+system\b|\b(drop|create)\s+tablespace\b|\bcopy\b[^;]*\bprogram\b)/i;
+
+async function assertSqlImportSafe(path: string) {
+  const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+  let lineNo = 0;
+  for await (const line of rl) {
+    lineNo++;
+    if (UNSAFE_SQL_LINE.test(line))
+      throw new ApiError(
+        422,
+        "VALIDATION_ERROR",
+        `line ${lineNo} contains a statement that can affect other databases (${line.trim().slice(0, 80)}). ` +
+          "Export without --clean/--create, or use a custom-format .dump file instead.",
+      );
+  }
+}
 
 @Injectable()
 export class ImportsService implements OnModuleInit {
@@ -170,18 +199,68 @@ export class ImportsService implements OnModuleInit {
 
     const targetUrl = `postgres://${encodeURIComponent(conn.adminUser)}:${encodeURIComponent(conn.adminPassword)}@${conn.host}:${conn.port}/${database}${conn.ssl === "disable" ? "" : "?sslmode=require"}`;
 
-    const proc = isSql
-      ? spawn("psql", [targetUrl, "-v", "ON_ERROR_STOP=1", "-q"])
-      : spawn("pg_restore", ["--no-owner", "--no-privileges", `--dbname=${targetUrl}`]);
+    if (isSql) {
+      // Plain SQL executes verbatim under the connection's role. Spool + scan for
+      // statements that could escape or destroy other databases, then run as the
+      // managed db user (owner of the target only) instead of the server admin.
+      const tmp = join(tmpdir(), `ndb-import-${id}.sql`);
+      const failEarly = async (msg: string) => {
+        await db
+          .update(schema.importJobs)
+          .set({ status: "failed", error: msg, finishedAt: new Date() })
+          .where(eq(schema.importJobs.id, id));
+        throw new ApiError(422, "VALIDATION_ERROR", msg);
+      };
+      try {
+        await pipeline(stream, createWriteStream(tmp));
+      } catch {
+        await failEarly("upload failed");
+      }
+      try {
+        await assertSqlImportSafe(tmp);
+      } catch (e) {
+        await unlink(tmp).catch(() => {});
+        await failEarly(e instanceof ApiError ? e.message : "unsafe SQL file");
+      }
+      const [managed] = await db
+        .select()
+        .from(schema.databases)
+        .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.serverId, serverId), eq(schema.databases.database, database), ne(schema.databases.status, "deprovisioned")));
+      const runPw = managed ? decrypt(managed.dbPasswordEnc) : conn.adminPassword;
+      const runUser = managed ? managed.dbUser : conn.adminUser;
+      const runUrl = `postgres://${encodeURIComponent(runUser)}:${encodeURIComponent(runPw)}@${conn.host}:${conn.port}/${database}${conn.ssl === "disable" ? "" : "?sslmode=require"}`;
+      const proc = spawn("psql", [runUrl, "-v", "ON_ERROR_STOP=1", "-X", "-q"]);
+      running.set(id, proc);
+      createReadStream(tmp).pipe(proc.stdin);
+      proc.stdin.on("close", () => unlink(tmp).catch(() => {}));
+      this.watchFileProc(id, proc, orgId, database, filename, createdBy, runPw, serverId);
+      return { jobId: id, status: "running" };
+    }
 
+    const proc = spawn("pg_restore", ["--no-owner", "--no-privileges", `--dbname=${targetUrl}`]);
     running.set(id, proc);
     stream.pipe(proc.stdin);
     stream.on("error", () => proc.stdin.destroy());
+    this.watchFileProc(id, proc, orgId, database, filename, createdBy, conn.adminPassword, serverId);
 
+    return { jobId: id, status: "running" };
+  }
+
+  /** Shared logging + completion handler for file-based import subprocesses. */
+  private watchFileProc(
+    id: string,
+    proc: ChildProcessWithoutNullStreams,
+    orgId: string,
+    database: string,
+    filename: string,
+    createdBy: string | undefined,
+    secret: string,
+    serverId?: string,
+  ) {
     let stderr = "";
     liveLog.set(id, "");
     const append = (d: Buffer) => {
-      const s = d.toString().replaceAll(conn.adminPassword, "***");
+      const s = d.toString().replaceAll(secret, "***");
       stderr += s;
       liveLog.set(id, (liveLog.get(id) ?? "").concat(s).slice(-8000));
     };
@@ -190,7 +269,7 @@ export class ImportsService implements OnModuleInit {
 
     proc.on("close", async (code) => {
       running.delete(id);
-      const scrubbed = stderr.replaceAll(conn.adminPassword, "***").slice(-2000);
+      const scrubbed = stderr.replaceAll(secret, "***").slice(-2000);
       const status = code === 0 ? "completed" : "failed";
       await db
         .update(schema.importJobs)
@@ -213,8 +292,6 @@ export class ImportsService implements OnModuleInit {
         link: "/dashboard/imports",
       });
     });
-
-    return { jobId: id, status: "running" };
   }
 
   async list(orgId: string, serverId?: string, database?: string) {
