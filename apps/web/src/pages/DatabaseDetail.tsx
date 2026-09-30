@@ -3893,6 +3893,12 @@ function InsightsPanel({ db }: { db: any }) {
             title="pg_stat_statements not installed"
             hint="Enable the pg_stat_statements extension on this database from the Extensions tab to collect per-query timing."
           />
+        ) : insights.loaded === false ? (
+          <Empty
+            icon={<Puzzle className="h-5 w-5" />}
+            title="pg_stat_statements not loaded"
+            hint="The extension is installed but the library isn't in shared_preload_libraries. Enable it in your provider's settings, or ask the server admin to preload it."
+          />
         ) : insights.queries.length === 0 ? (
           <Empty icon={<Gauge className="h-5 w-5" />} title="No statement stats yet" hint="pg_stat_statements has not recorded any queries for this database." />
         ) : (

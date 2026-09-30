@@ -444,17 +444,24 @@ export async function queryInsights(conn: ServerConn, database: string, limit = 
           }
         : null;
       if (!ext.rows.length) return { installed: false as const, stats, queries: [] };
-      const top = await c.query(
-        `SELECT queryid::text, calls::text, rows::text,
-                round(total_exec_time::numeric, 2) total_ms,
-                round(mean_exec_time::numeric, 2) mean_ms,
-                round(max_exec_time::numeric, 2) max_ms,
-                left(query, 500) query
-         FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT $1`,
-        [Math.min(Math.max(Math.floor(limit) || 25, 1), 100)],
-      );
+      let top;
+      try {
+        top = await c.query(
+          `SELECT queryid::text, calls::text, rows::text,
+                  round(total_exec_time::numeric, 2) total_ms,
+                  round(mean_exec_time::numeric, 2) mean_ms,
+                  round(max_exec_time::numeric, 2) max_ms,
+                  left(query, 500) query
+           FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT $1`,
+          [Math.min(Math.max(Math.floor(limit) || 25, 1), 100)],
+        );
+      } catch (e: any) {
+        if (e?.code === "55000") return { installed: true as const, loaded: false as const, stats, queries: [] };
+        throw e;
+      }
       return {
         installed: true as const,
+        loaded: true as const,
         stats,
         queries: top.rows.map((r: any) => ({
           queryId: r.queryid,
@@ -1416,13 +1423,19 @@ export const OPS: Op[] = [
     run: async (c, a) => {
       const has = await c.query(`SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements'`);
       if (!has.rows.length) throw new ApiError(422, "VALIDATION_ERROR", "pg_stat_statements not installed on this database");
-      return rows(
-        c,
-        `SELECT calls, round(total_exec_time::numeric, 1) total_ms, round(mean_exec_time::numeric, 1) mean_ms,
-                left(query, 300) query
-         FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT $1`,
-        [Number(a.limit) || 20],
-      );
+      try {
+        return await rows(
+          c,
+          `SELECT calls, round(total_exec_time::numeric, 1) total_ms, round(mean_exec_time::numeric, 1) mean_ms,
+                  left(query, 300) query
+           FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT $1`,
+          [Number(a.limit) || 20],
+        );
+      } catch (e: any) {
+        if (e?.code === "55000")
+          throw new ApiError(422, "VALIDATION_ERROR", "pg_stat_statements is installed but not loaded (must be in shared_preload_libraries)");
+        throw e;
+      }
     },
   },
   // sessions
