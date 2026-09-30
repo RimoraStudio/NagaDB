@@ -20,6 +20,19 @@ type Tab = (typeof TABS)[number];
 
 const ENV_TONE = { dev: "neutral", staging: "warn", prod: "bad", other: "neutral" } as const;
 
+const CAP_LABEL: Record<string, string> = {
+  superuser: "superuser",
+  createDatabase: "create databases",
+  dropDatabase: "drop databases",
+  renameDatabase: "rename databases",
+  manageRoles: "manage roles",
+  cloneDatabase: "clone databases",
+  terminateBackends: "terminate connections",
+};
+
+const capTitle = (caps: any, cap: string, scopeTitle?: string) =>
+  caps?.[cap] === false ? `server admin role cannot ${CAP_LABEL[cap]}` : scopeTitle;
+
 export function ServerDetailPage() {
   const { id } = useParams({ from: "/dashboard/servers/$id" });
   const { tab } = useSearch({ from: "/dashboard/servers/$id" }) as { tab: Tab };
@@ -147,6 +160,8 @@ export function ServerDetailPage() {
 
   if (isLoading) return <SkeletonRows n={5} />;
   if (!server) return null;
+  const caps = server.capabilities as Record<string, boolean> | null;
+  const missingCaps = caps ? Object.keys(caps).filter((k) => caps[k] === false) : [];
 
   return (
     <div>
@@ -166,6 +181,11 @@ export function ServerDetailPage() {
                 <Badge tone={ENV_TONE[server.env as keyof typeof ENV_TONE] ?? "neutral"}>{server.env}</Badge>
               )}
               {server.readOnly && <Badge tone="warn">read-only</Badge>}
+              {missingCaps.length > 0 && (
+                <span title={`admin role lacks: ${missingCaps.map((k) => CAP_LABEL[k] ?? k).join(", ")}`}>
+                  <Badge tone="warn">limited role</Badge>
+                </span>
+              )}
             </div>
             <p className="mt-0.5 font-mono text-[12px] text-muted">
               {server.host}:{server.port} · ssl {server.ssl}
@@ -173,7 +193,11 @@ export function ServerDetailPage() {
             </p>
           </div>
         </div>
-        <Button onClick={() => setNewDb(true)} disabled={!canServerWrite}>
+        <Button
+          onClick={() => setNewDb(true)}
+          disabled={!canServerWrite || caps?.createDatabase === false}
+          title={capTitle(caps, "createDatabase", !canServerWrite ? "requires servers:write" : undefined)}
+        >
           <Plus className="h-3.5 w-3.5" /> New database
         </Button>
       </div>
@@ -187,6 +211,12 @@ export function ServerDetailPage() {
               <span className="text-muted">{test.data.databaseCount} databases</span>
               <span className="text-muted">{test.data.userCount} roles</span>
               <span className="text-faint">{test.data.version}</span>
+              {(() => {
+                const missing = Object.entries(test.data.capabilities ?? {})
+                  .filter(([, v]) => v === false)
+                  .map(([k]) => CAP_LABEL[k] ?? k);
+                return missing.length ? <span className="text-warn">limited: {missing.join(", ")}</span> : null;
+              })()}
             </div>
           ) : (
             <span className="text-danger">connection failed · {test.data.code}</span>
@@ -665,7 +695,11 @@ export function ServerDetailPage() {
                   confirmLabel="Drop"
                   destructive
                   onConfirm={() => dropRole.mutate(r.name)}
-                  trigger={<Button variant="ghost" disabled={!canWrite}>Drop</Button>}
+                  trigger={
+                    <Button variant="ghost" disabled={!canWrite || caps?.manageRoles === false} title={capTitle(caps, "manageRoles")}>
+                      Drop
+                    </Button>
+                  }
                 />
               )}
             </td>
@@ -728,7 +762,11 @@ export function ServerDetailPage() {
                   confirmLabel="Terminate"
                   destructive
                   onConfirm={() => terminate.mutate(a.pid)}
-                  trigger={<Button variant="ghost" disabled={!canWrite}>Kill</Button>}
+                  trigger={
+                    <Button variant="ghost" disabled={!canWrite || caps?.terminateBackends === false} title={capTitle(caps, "terminateBackends")}>
+                      Kill
+                    </Button>
+                  }
                 />
               </td>
             </tr>
@@ -2119,7 +2157,21 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
               desc={`Creates a dedicated ndb_* role with full privileges on ${d.name} and registers it as managed. Data is untouched.`}
               confirmLabel="Adopt"
               onConfirm={() => adopt.mutate()}
-              trigger={<Button variant="outline" disabled={!canWrite} title={canWrite ? undefined : "requires databases:write"}>Adopt</Button>}
+              trigger={
+                <Button
+                  variant="outline"
+                  disabled={!canWrite || server.capabilities?.manageRoles === false}
+                  title={
+                    server.capabilities?.manageRoles === false
+                      ? "server admin role cannot manage roles"
+                      : canWrite
+                        ? undefined
+                        : "requires databases:write"
+                  }
+                >
+                  Adopt
+                </Button>
+              }
             />
           )}
           {managed && (

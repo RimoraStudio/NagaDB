@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq, isNull } from "drizzle-orm";
-import { ApiError, DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey } from "@nagadb/shared";
+import { ApiError, assertCapability, DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey, parseCapabilities } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
@@ -32,6 +32,7 @@ const pub = (t: typeof schema.databases.$inferSelect, s?: typeof schema.servers.
   user: t.dbUser,
   status: t.status,
   parentId: t.parentId,
+  serverCaps: s ? parseCapabilities(s.capabilities) : undefined,
   createdAt: t.createdAt,
 });
 
@@ -73,6 +74,8 @@ export class DatabasesService {
     }
 
     const server = await this.resolveServer(orgId, serverId ?? reusable?.serverId);
+    assertCapability(server, "createDatabase", "create databases");
+    assertCapability(server, "manageRoles", "create roles");
     const conn = connOf(server);
     const database = `ndb_${nk}_db`;
     const dbUser = `ndb_${nk}_user`;
@@ -142,6 +145,7 @@ export class DatabasesService {
 
   async adopt(orgId: string, serverId: string, dbName: string) {
     const server = await this.resolveServer(orgId, serverId);
+    assertCapability(server, "manageRoles", "create roles");
     const conn = connOf(server);
 
     const low = dbName.toLowerCase();
@@ -265,6 +269,8 @@ export class DatabasesService {
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
     if (!parent || parent.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
     const [server] = await db.select().from(schema.servers).where(eq(schema.servers.id, parent.serverId));
+    assertCapability(server, mode === "empty" ? "createDatabase" : "cloneDatabase", mode === "empty" ? "create databases" : "clone databases");
+    assertCapability(server, "manageRoles", "create roles");
     const conn = connOf(server);
 
     const nk = nameKey(branchKey).slice(0, 30);
@@ -328,6 +334,8 @@ export class DatabasesService {
     const [parent] = await db.select().from(schema.databases).where(eq(schema.databases.id, t.parentId));
     const [server] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!parent || !server) throw new ApiError(500, "INTERNAL", "branch parent or server missing");
+    assertCapability(server, "cloneDatabase", "clone databases");
+    assertCapability(server, "dropDatabase", "drop databases");
     const conn = connOf(server);
 
     await db.update(schema.databases).set({ status: "provisioning" }).where(eq(schema.databases.id, t.id));
@@ -434,6 +442,7 @@ export class DatabasesService {
     if (!t || t.status === "deprovisioned") return;
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    if (!force) assertCapability(s, "dropDatabase", "drop databases");
 
     await db.update(schema.databases).set({ status: "deprovisioning" }).where(eq(schema.databases.id, t.id));
     const snaps = await db
@@ -494,6 +503,7 @@ export class DatabasesService {
     if (dup && dup.status !== "deprovisioned") throw new ApiError(409, "DATABASE_EXISTS", "name already in use on this server");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    assertCapability(s, "renameDatabase", "rename databases");
     await engineFor(s.engine).renameDatabase(connOf(s), t.database, nk);
     await db.update(schema.databases).set({ database: nk }).where(eq(schema.databases.id, t.id));
     return this.get(orgId, key);
@@ -712,6 +722,7 @@ export class DatabasesService {
     const { t, s } = await this.getActive(orgId, key);
     if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "snapshots are postgres only");
     if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "server is read-only");
+    assertCapability(s, "cloneDatabase", "clone databases");
     const physicalName = DatabasesService.snapName("ndb_snap_");
     const name = (label?.trim() || `snapshot ${new Date().toISOString().slice(0, 16).replace("T", " ")}`).slice(0, 80);
     const conn = connOf(s);
@@ -771,6 +782,7 @@ export class DatabasesService {
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, snap.serverId));
     if (s) {
       if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "server is read-only");
+      assertCapability(s, "dropDatabase", "drop databases");
       try {
         await engineFor(s.engine).dropDatabase(connOf(s), snap.physicalName);
       } catch {}
@@ -820,6 +832,7 @@ export class DatabasesService {
     const { t, s } = await this.getActive(orgId, key);
     if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "snapshots are postgres only");
     this.assertWritable(s);
+    assertCapability(s, "renameDatabase", "rename databases");
     const [snap] = await db
       .select()
       .from(schema.snapshots)
@@ -844,6 +857,8 @@ export class DatabasesService {
     const { t, s } = await this.getActive(orgId, key);
     if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "revert is postgres only");
     this.assertWritable(s);
+    assertCapability(s, "createDatabase", "create databases");
+    assertCapability(s, "renameDatabase", "rename databases");
     const [b] = await db
       .select()
       .from(schema.backups)
@@ -900,6 +915,7 @@ export class DatabasesService {
     if (!t || t.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    assertCapability(s, "manageRoles", "alter roles");
     const password = newPassword();
     await engineFor(s.engine).setRolePassword(connOf(s), t.dbUser, password);
     await db.update(schema.databases).set({ dbPasswordEnc: encrypt(password) }).where(eq(schema.databases.id, t.id));
@@ -937,6 +953,7 @@ export class DatabasesService {
       where: and(eq(schema.databaseUsers.databaseId, t.id), eq(schema.databaseUsers.name, role)),
     });
     if (dup) throw new ApiError(409, "DATABASE_EXISTS", "a user with that name already exists");
+    assertCapability(s, "manageRoles", "create roles");
     const password = newPassword();
     const conn = connOf(s);
     try {
@@ -985,6 +1002,7 @@ export class DatabasesService {
       .from(schema.databaseUsers)
       .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
     if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    assertCapability(s, "manageRoles", "drop roles");
     await engineFor(s.engine).dropRole(connOf(s), u.name).catch(() => {});
     await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.id, u.id));
   }
@@ -1006,6 +1024,7 @@ export class DatabasesService {
       .from(schema.databaseUsers)
       .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
     if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
+    assertCapability(s, "manageRoles", "alter roles");
     const password = newPassword();
     await engineFor(s.engine).setRolePassword(connOf(s), u.name, password);
     await db.update(schema.databaseUsers).set({ passwordEnc: encrypt(password) }).where(eq(schema.databaseUsers.id, u.id));

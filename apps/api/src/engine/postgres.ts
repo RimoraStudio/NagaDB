@@ -1,6 +1,7 @@
 import { Client } from "pg";
-import { quoteIdent, quoteDbIdent, IDENT_RE } from "@nagadb/shared";
+import { quoteIdent, quoteDbIdent, OBJ_NAME_RE } from "@nagadb/shared";
 import { ApiError } from "@nagadb/shared";
+import type { ServerCapabilities } from "@nagadb/shared";
 
 export interface ServerConn {
   host: string;
@@ -61,14 +62,79 @@ export async function testConnection(conn: ServerConn) {
     const v = await c.query<{ v: string }>("SHOW server_version");
     const dbs = await c.query<{ n: string }>("SELECT count(*)::text n FROM pg_database WHERE NOT datistemplate");
     const users = await c.query<{ n: string }>("SELECT count(*)::text n FROM pg_roles");
+    const capabilities = await probeCapabilities(c).catch(() => null);
     return {
       ok: true as const,
       version: v.rows[0].v,
       latencyMs: Date.now() - start,
       databaseCount: Number(dbs.rows[0].n),
       userCount: Number(users.rows[0].n),
+      capabilities,
     };
   });
+}
+
+/**
+ * Role flags say what the role may do in principle; the scratch-database cycle
+ * proves it in practice, because managed providers can block operations the
+ * catalog claims are allowed (e.g. template clones, or CREATE DATABASE itself).
+ * Scratch names use the ndb_snap_ prefix so orphan detection ignores leftovers.
+ */
+async function probeCapabilities(c: Client): Promise<ServerCapabilities> {
+  const r = await c.query<{
+    rolsuper: boolean;
+    rolcreatedb: boolean;
+    rolcreaterole: boolean;
+    can_signal: boolean;
+  }>(
+    `SELECT rolsuper, rolcreatedb, rolcreaterole,
+            pg_has_role('pg_signal_backend','member') AS can_signal
+       FROM pg_roles WHERE rolname = current_user`,
+  );
+  const f = r.rows[0] ?? { rolsuper: false, rolcreatedb: false, rolcreaterole: false, can_signal: false };
+  const canCreate = f.rolsuper || f.rolcreatedb;
+  const caps: ServerCapabilities = {
+    superuser: f.rolsuper,
+    createDatabase: canCreate,
+    dropDatabase: canCreate,
+    renameDatabase: canCreate,
+    manageRoles: f.rolsuper || f.rolcreaterole,
+    cloneDatabase: canCreate,
+    terminateBackends: f.rolsuper || f.can_signal,
+  };
+  if (!canCreate) {
+    caps.cloneDatabase = false;
+    caps.dropDatabase = false;
+    caps.renameDatabase = false;
+    return caps;
+  }
+
+  const base = `ndb_snap_cap_${Date.now().toString(36)}`;
+  let scratch = base;
+  try {
+    await c.query(`CREATE DATABASE ${quoteDbIdent(base)}`);
+  } catch {
+    caps.createDatabase = caps.dropDatabase = caps.renameDatabase = caps.cloneDatabase = false;
+    return caps;
+  }
+  try {
+    await c.query(`ALTER DATABASE ${quoteDbIdent(base)} RENAME TO ${quoteDbIdent(base + "_r")}`);
+    scratch = base + "_r";
+  } catch {
+    caps.renameDatabase = false;
+  }
+  try {
+    await c.query(`CREATE DATABASE ${quoteDbIdent(scratch + "_c")} TEMPLATE ${quoteDbIdent(scratch)}`);
+    await c.query(`DROP DATABASE ${quoteDbIdent(scratch + "_c")}`).catch(() => {});
+  } catch {
+    caps.cloneDatabase = false;
+  }
+  try {
+    await c.query(`DROP DATABASE ${quoteDbIdent(scratch)}`);
+  } catch {
+    caps.dropDatabase = false;
+  }
+  return caps;
 }
 
 export async function cloneDatabase(conn: ServerConn, template: string, name: string) {
@@ -584,11 +650,11 @@ export async function createTable(
   table: string,
   columns: { name: string; type: string; notNull?: boolean; pk?: boolean }[],
 ) {
-  if (!IDENT_RE.test(table) || !IDENT_RE.test(schema)) throw new ApiError(422, "VALIDATION_ERROR", "invalid table/schema name");
+  if (!OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(schema)) throw new ApiError(422, "VALIDATION_ERROR", "invalid table/schema name");
   if (!columns.length) throw new ApiError(422, "VALIDATION_ERROR", "at least one column required");
   const seen = new Set<string>();
   const defs = columns.map((col) => {
-    if (!IDENT_RE.test(col.name)) throw new ApiError(422, "VALIDATION_ERROR", `invalid column name "${col.name}"`);
+    if (!OBJ_NAME_RE.test(col.name)) throw new ApiError(422, "VALIDATION_ERROR", `invalid column name "${col.name}"`);
     if (seen.has(col.name)) throw new ApiError(422, "VALIDATION_ERROR", `duplicate column "${col.name}"`);
     seen.add(col.name);
     const type = col.type.trim().toLowerCase();
@@ -742,12 +808,12 @@ export async function listSchemas(conn: ServerConn, database: string) {
 }
 
 export async function createSchema(conn: ServerConn, database: string, name: string) {
-  if (!IDENT_RE.test(name)) throw new ApiError(422, "VALIDATION_ERROR", "invalid schema name");
+  if (!OBJ_NAME_RE.test(name)) throw new ApiError(422, "VALIDATION_ERROR", "invalid schema name");
   return withAdmin(conn, (c) => c.query(`CREATE SCHEMA ${quoteIdent(name)}`), database);
 }
 
 export async function renameDatabase(conn: ServerConn, oldName: string, newName: string) {
-  if (!IDENT_RE.test(oldName) || !IDENT_RE.test(newName)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(oldName) || !OBJ_NAME_RE.test(newName)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   return withAdmin(conn, async (c) => {
     await c.query(
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
@@ -758,7 +824,7 @@ export async function renameDatabase(conn: ServerConn, oldName: string, newName:
 }
 
 export async function alterSchemaOwner(conn: ServerConn, database: string, schema: string, owner: string) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(owner)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(owner)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   return withAdmin(
     conn,
     (c) => c.query(`ALTER SCHEMA ${quoteIdent(schema)} OWNER TO ${quoteIdent(owner)}`),
@@ -767,7 +833,7 @@ export async function alterSchemaOwner(conn: ServerConn, database: string, schem
 }
 
 export async function dropSchema(conn: ServerConn, database: string, name: string) {
-  if (["public", "pg_catalog", "information_schema"].includes(name) || !IDENT_RE.test(name))
+  if (["public", "pg_catalog", "information_schema"].includes(name) || !OBJ_NAME_RE.test(name))
     throw new ApiError(422, "VALIDATION_ERROR", "cannot drop this schema");
   return withAdmin(conn, (c) => c.query(`DROP SCHEMA ${quoteIdent(name)} CASCADE`), database);
 }
@@ -796,7 +862,7 @@ export async function listRows(
     filters?: { col: string; op: string; value?: string }[];
   },
 ) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const offset = Math.max(opts.offset ?? 0, 0);
 
@@ -856,7 +922,7 @@ export async function updateRows(
   table: string,
   edits: { where: Record<string, unknown>; set: Record<string, unknown> }[],
 ) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   if (!edits.length) return { updated: 0 };
   if (edits.length > 500) throw new ApiError(422, "VALIDATION_ERROR", "too many edits");
 
@@ -906,7 +972,7 @@ export async function deleteRows(
   table: string,
   wheres: Record<string, unknown>[],
 ) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   if (!wheres.length) return { deleted: 0 };
   if (wheres.length > 500) throw new ApiError(422, "VALIDATION_ERROR", "too many rows");
 
@@ -953,7 +1019,7 @@ export async function insertRows(
   table: string,
   rows: Record<string, unknown>[],
 ) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   if (!rows.length) return { inserted: 0 };
   if (rows.length > 500) throw new ApiError(422, "VALIDATION_ERROR", "too many rows");
 
@@ -1125,7 +1191,7 @@ export async function availableExtensions(conn: ServerConn) {
 }
 
 export async function tableColumns(conn: ServerConn, database: string, schema: string, table: string) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
   return withAdmin(
     conn,
     async (c) => {
@@ -1213,7 +1279,7 @@ export async function grantTablePrivs(
   role: string,
   privs: string[],
 ) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table) || !IDENT_RE.test(role))
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(role))
     throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
   const list = [...new Set(privs.map((p) => p.toUpperCase()))];
   for (const p of list) if (!TABLE_PRIVS.has(p)) throw new ApiError(422, "VALIDATION_ERROR", `invalid privilege "${p}"`);
@@ -1230,7 +1296,7 @@ export async function grantTablePrivs(
 }
 
 export async function revokeTablePrivs(conn: ServerConn, database: string, schema: string, table: string, role: string) {
-  if (!IDENT_RE.test(schema) || !IDENT_RE.test(table) || !IDENT_RE.test(role))
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(role))
     throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
   await withAdmin(
     conn,
@@ -1470,7 +1536,7 @@ export const OPS: Op[] = [
     args: [{ name: "name", label: "schema name", type: "string", required: true }],
     run: async (c, a) => {
       const name = String(a.name ?? "");
-      if (!IDENT_RE.test(name)) throw new ApiError(422, "VALIDATION_ERROR", "invalid schema name");
+      if (!OBJ_NAME_RE.test(name)) throw new ApiError(422, "VALIDATION_ERROR", "invalid schema name");
       await c.query(`CREATE SCHEMA ${quoteIdent(name)}`);
       return { created: name };
     },
@@ -1485,7 +1551,7 @@ export const OPS: Op[] = [
     args: [{ name: "name", label: "schema name", type: "string", required: true }],
     run: async (c, a) => {
       const name = String(a.name ?? "");
-      if (["public", "pg_catalog", "information_schema"].includes(name) || !IDENT_RE.test(name))
+      if (["public", "pg_catalog", "information_schema"].includes(name) || !OBJ_NAME_RE.test(name))
         throw new ApiError(422, "VALIDATION_ERROR", "cannot drop this schema");
       await c.query(`DROP SCHEMA ${quoteIdent(name)} CASCADE`);
       return { dropped: name };
@@ -1511,7 +1577,7 @@ export const OPS: Op[] = [
       const table = String(a.table ?? "");
       const name = String(a.name ?? "");
       const type = String(a.type ?? "").trim().toLowerCase();
-      if (!IDENT_RE.test(schema) || !IDENT_RE.test(table) || !IDENT_RE.test(name))
+      if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(name))
         throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
       if (!COL_TYPE_RE.test(type)) throw new ApiError(422, "VALIDATION_ERROR", `invalid type "${a.type}"`);
       const def = String(a.default ?? "").trim();
@@ -1540,7 +1606,7 @@ export const OPS: Op[] = [
       const schema = String(a.schema || "public");
       const table = String(a.table ?? "");
       const name = String(a.name ?? "");
-      if (!IDENT_RE.test(schema) || !IDENT_RE.test(table) || !IDENT_RE.test(name))
+      if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(name))
         throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
       await c.query(
         `ALTER TABLE ${quoteIdent(schema)}.${quoteIdent(table)} DROP COLUMN ${quoteIdent(name)}`,
@@ -1567,7 +1633,7 @@ export const OPS: Op[] = [
       const schema = String(a.schema || "public");
       const table = String(a.table ?? "");
       const column = String(a.column ?? "");
-      if (!IDENT_RE.test(schema) || !IDENT_RE.test(table) || !IDENT_RE.test(column))
+      if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(column))
         throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
       const col = quoteIdent(column);
       const changes: string[] = [];
@@ -1608,7 +1674,7 @@ export const OPS: Op[] = [
     run: async (c, a) => {
       const schema = String(a.schema || "public");
       const table = String(a.table ?? "");
-      if (!IDENT_RE.test(schema) || !IDENT_RE.test(table))
+      if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table))
         throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
       const { rows: cols } = await c.query<{
         name: string; type: string; notnull: boolean; default: string | null;

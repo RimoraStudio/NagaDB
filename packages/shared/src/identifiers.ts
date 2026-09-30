@@ -11,14 +11,22 @@ export const IDENT_RE = /^[a-z_][a-z0-9_]{0,62}$/;
  */
 export const DB_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,62}$/;
 
+/**
+ * Existing object name (schema/table/column/role). Any quotable Postgres
+ * identifier — safety comes from quoteIdent escaping, not the charset.
+ * Double quotes excluded for simplicity (Postgres allows them escaped,
+ * but real schemas never need them).
+ */
+export const OBJ_NAME_RE = /^[^\x00"]{1,63}$/;
+
 /** key → identifier-safe form: lowercase, - . and space → _ */
 export function nameKey(key: string): string {
   return key.toLowerCase().replace(/[-\s.]/g, "_");
 }
 
 export function quoteIdent(name: string): string {
-  if (!IDENT_RE.test(name)) throw new Error(`invalid identifier: ${name}`);
-  return `"${name}"`;
+  if (!name || name.includes("\0")) throw new Error(`invalid identifier: ${name}`);
+  return `"${name.replace(/"/g, '""')}"`;
 }
 
 /** Quote a physical database name (may be an adopted non-normalized name) */

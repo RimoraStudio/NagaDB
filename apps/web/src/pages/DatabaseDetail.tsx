@@ -30,6 +30,7 @@ export function DatabaseDetailPage() {
   });
   const canWrite = useCan("databases:write", { serverId: database?.serverId, dbKey: key });
   const canReadServer = useCan("servers:read", { serverId: database?.serverId });
+  const caps = database?.serverCaps as Record<string, boolean> | undefined;
   const { data: imports } = useQuery({
     queryKey: ["imports", database?.serverId, database?.database],
     queryFn: () => get(`/v1/imports?serverId=${database.serverId}&database=${encodeURIComponent(database.database)}`),
@@ -1141,7 +1142,7 @@ export function DatabaseDetailPage() {
                       setBranchTyped("");
                       setBranchAction({ key: b.key, kind: "reset" });
                     }}
-                    disabled={b.status !== "active" || !canWrite}
+                    disabled={b.status !== "active" || !canWrite || caps?.cloneDatabase === false}
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-muted transition-colors hover:bg-surface3 hover:text-text disabled:opacity-40"
                   >
                     <RotateCcw className="h-3.5 w-3.5" /> Reset from parent
@@ -1152,7 +1153,7 @@ export function DatabaseDetailPage() {
                       setBranchTyped("");
                       setBranchAction({ key: b.key, kind: "delete" });
                     }}
-                    disabled={!canWrite}
+                    disabled={!canWrite || caps?.dropDatabase === false}
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-danger transition-colors hover:bg-danger/10 disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5" /> Delete branch
@@ -1257,8 +1258,16 @@ export function DatabaseDetailPage() {
                     setBranchFrom(familyRootKey ?? key);
                     setBranching(true);
                   }}
-                  disabled={!canWrite}
-                  title="New branch"
+                  disabled={
+                    !canWrite ||
+                    caps?.manageRoles === false ||
+                    (caps?.createDatabase === false && caps?.cloneDatabase === false)
+                  }
+                  title={
+                    caps?.manageRoles === false || (caps?.createDatabase === false && caps?.cloneDatabase === false)
+                      ? "server admin role lacks the required privileges"
+                      : "New branch"
+                  }
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </Button>
@@ -1398,7 +1407,11 @@ export function DatabaseDetailPage() {
                             destructive
                             onConfirm={() => resetBranch.mutate(sel.key)}
                             trigger={
-                              <Button variant="outline" disabled={!canWrite || sel.status !== "active"}>
+                              <Button
+                                variant="outline"
+                                disabled={!canWrite || sel.status !== "active" || caps?.cloneDatabase === false}
+                                title={caps?.cloneDatabase === false ? "server admin role cannot clone databases" : undefined}
+                              >
                                 <RotateCcw className="h-3.5 w-3.5" /> Reset
                               </Button>
                             }
@@ -1413,7 +1426,11 @@ export function DatabaseDetailPage() {
                               navigate({ to: ".", search: { tab: "branches", b: rootKey } });
                             }}
                             trigger={
-                              <Button variant="danger" disabled={!canWrite}>
+                              <Button
+                                variant="danger"
+                                disabled={!canWrite || caps?.dropDatabase === false}
+                                title={caps?.dropDatabase === false ? "server admin role cannot drop databases" : undefined}
+                              >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
                             }
@@ -1611,7 +1628,11 @@ export function DatabaseDetailPage() {
                 requireText={database.key}
                 onConfirm={() => remove.mutate()}
                 trigger={
-                  <Button variant="danger" disabled={!canWrite || database.status === "deprovisioned"}>
+                  <Button
+                    variant="danger"
+                    disabled={!canWrite || database.status === "deprovisioned" || caps?.dropDatabase === false}
+                    title={caps?.dropDatabase === false ? "server admin role cannot drop databases" : undefined}
+                  >
                     <Trash2 className="h-3.5 w-3.5" /> Deprovision
                   </Button>
                 }
@@ -1652,7 +1673,8 @@ export function DatabaseDetailPage() {
               <Button
                 variant="outline"
                 onClick={() => { setRenameName(database.database); setRenameOpen(true); }}
-                disabled={!canWrite || database.status !== "active"}
+                disabled={!canWrite || database.status !== "active" || caps?.renameDatabase === false}
+                title={caps?.renameDatabase === false ? "server admin role cannot rename databases" : undefined}
               >
                 <Pencil className="h-3.5 w-3.5" /> Rename
               </Button>
@@ -1722,7 +1744,12 @@ export function DatabaseDetailPage() {
                   Generates a new password for <span className="font-mono">{database.user}</span>. Shown once.
                 </div>
               </div>
-              <Button variant="outline" onClick={() => rotate.mutate()} disabled={rotate.isPending || !canWrite || database.status !== "active"}>
+              <Button
+                variant="outline"
+                onClick={() => rotate.mutate()}
+                disabled={rotate.isPending || !canWrite || database.status !== "active" || caps?.manageRoles === false}
+                title={caps?.manageRoles === false ? "server admin role cannot manage roles" : undefined}
+              >
                 <KeyRound className="h-3.5 w-3.5" /> {rotate.isPending ? "Rotating…" : "Rotate"}
               </Button>
             </div>
@@ -1980,7 +2007,10 @@ export function DatabaseDetailPage() {
           onSubmit={(e) => {
             e.preventDefault();
             setBranchError(undefined);
-            createBranch.mutate({ key: new FormData(e.currentTarget).get("key") as string, mode: branchMode });
+            createBranch.mutate({
+              key: new FormData(e.currentTarget).get("key") as string,
+              mode: caps?.cloneDatabase === false ? "empty" : branchMode,
+            });
           }}
         >
           <Field label="Branch key">
@@ -2010,8 +2040,10 @@ export function DatabaseDetailPage() {
                   key={m.v}
                   type="button"
                   onClick={() => setBranchMode(m.v)}
+                  disabled={m.v !== "empty" && caps?.cloneDatabase === false}
+                  title={m.v !== "empty" && caps?.cloneDatabase === false ? "server does not support cloning" : undefined}
                   className={clsx(
-                    "rounded-lg border px-3 py-2.5 text-left transition-colors",
+                    "rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-40",
                     branchMode === m.v
                       ? "border-accent/50 bg-accent/10"
                       : "border-line bg-surface2 hover:border-accent/30",
@@ -3081,6 +3113,8 @@ function DbUsersCard({
   onCreds: (c: any) => void;
 }) {
   const qc = useQueryClient();
+  const caps = database.serverCaps as Record<string, boolean> | undefined;
+  const canManageRoles = caps?.manageRoles !== false;
   const [open, setOpen] = useState(false);
   const [grantsFor, setGrantsFor] = useState<string>();
   const [level, setLevel] = useState<"read" | "readwrite" | "all">("readwrite");
@@ -3128,7 +3162,7 @@ function DbUsersCard({
         <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">
           Database users · {(users?.length ?? 0) + 1}
         </span>
-        {canWrite && database.status === "active" && (
+        {canWrite && database.status === "active" && canManageRoles && (
           <Button variant="outline" onClick={() => setOpen(true)}>
             <Plus className="h-3.5 w-3.5" /> Add user
           </Button>
@@ -3188,9 +3222,9 @@ function DbUsersCard({
                   onConfirm={() => rotateUser.mutate(u.id)}
                   trigger={
                     <button
-                      title="Rotate password"
-                      disabled={rotateUser.isPending}
-                      className="rounded p-1.5 text-faint transition-colors hover:bg-surface3 hover:text-text"
+                      title={!canManageRoles ? "server admin role cannot manage roles" : "Rotate password"}
+                      disabled={rotateUser.isPending || !canManageRoles}
+                      className="rounded p-1.5 text-faint transition-colors hover:bg-surface3 hover:text-text disabled:opacity-40"
                     >
                       <KeyRound className="h-3.5 w-3.5" />
                     </button>
@@ -3204,8 +3238,9 @@ function DbUsersCard({
                   onConfirm={() => deleteUser.mutate(u.id)}
                   trigger={
                     <button
-                      title="Delete user"
-                      className="rounded p-1.5 text-faint transition-colors hover:bg-surface3 hover:text-danger"
+                      title={!canManageRoles ? "server admin role cannot manage roles" : "Delete user"}
+                      disabled={!canManageRoles}
+                      className="rounded p-1.5 text-faint transition-colors hover:bg-surface3 hover:text-danger disabled:opacity-40"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -3445,6 +3480,9 @@ const BACKUP_TONE: Record<string, "ok" | "warn" | "bad" | "neutral"> = {
 
 function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
   const qc = useQueryClient();
+  const caps = db.serverCaps as Record<string, boolean> | undefined;
+  const canRevert = !(caps?.createDatabase === false || caps?.renameDatabase === false);
+  const canRestoreNew = !(caps?.createDatabase === false || caps?.manageRoles === false);
   const { data: backups } = useQuery({
     queryKey: ["backups", db.key],
     queryFn: () => get(`/v1/databases/${db.key}/backups`),
@@ -3587,8 +3625,8 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
                       trigger={
                         <button
                           className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-warn disabled:opacity-40"
-                          title={canWrite ? "Revert this database to the backup" : "requires databases:write"}
-                          disabled={!canWrite || db.status !== "active"}
+                          title={!canRevert ? "server admin role lacks the required privileges" : canWrite ? "Revert this database to the backup" : "requires databases:write"}
+                          disabled={!canWrite || db.status !== "active" || !canRevert}
                         >
                           <Undo2 className="h-3.5 w-3.5" />
                         </button>
@@ -3601,8 +3639,8 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
                     />
                     <button
                       className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-accent disabled:opacity-40"
-                      title={canWrite ? "Restore to a new database" : "requires databases:write"}
-                      disabled={!canWrite}
+                      title={!canRestoreNew ? "server admin role lacks the required privileges" : canWrite ? "Restore to a new database" : "requires databases:write"}
+                      disabled={!canWrite || !canRestoreNew}
                       onClick={() => {
                         setRestoring(b);
                         setRestoreKey(`${db.key}-r${Date.now().toString(36)}`);
@@ -3684,6 +3722,7 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
 
 function SnapshotsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
   const qc = useQueryClient();
+  const caps = db.serverCaps as Record<string, boolean> | undefined;
   const { data: snaps } = useQuery({
     queryKey: ["snapshots", db.key],
     queryFn: () => get(`/v1/databases/${db.key}/snapshots`),
@@ -3727,6 +3766,12 @@ function SnapshotsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
         Instant point-in-time copies of this database on the same server. Reverting swaps the snapshot into the
         live database and keeps the current state as a snapshot. Active connections are closed during the copy.
       </p>
+      {caps?.cloneDatabase === false && (
+        <p className="mb-4 rounded-md border border-warn/25 bg-warn/10 px-3 py-2 text-[12px] text-warn">
+          This server's admin role cannot clone databases, so snapshots are unavailable. Managed Postgres
+          providers (Neon and similar) often block this.
+        </p>
+      )}
       <div className="mb-4 flex items-end gap-2">
         <div className="flex-1">
           <Field label="Label">
@@ -3735,8 +3780,8 @@ function SnapshotsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
         </div>
         <Button
           variant="outline"
-          disabled={!canWrite || db.status !== "active" || create.isPending}
-          title={canWrite ? undefined : "requires databases:write"}
+          disabled={!canWrite || db.status !== "active" || create.isPending || caps?.cloneDatabase === false}
+          title={caps?.cloneDatabase === false ? "server admin role cannot clone databases" : canWrite ? undefined : "requires databases:write"}
           onClick={() => create.mutate()}
         >
           <Plus className="h-3.5 w-3.5" /> {create.isPending ? "Creating…" : "Create snapshot"}
@@ -3760,8 +3805,14 @@ function SnapshotsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
                   trigger={
                     <button
                       className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-warn disabled:opacity-40"
-                      title={canWrite ? "Revert database to this snapshot" : "requires databases:write"}
-                      disabled={!canWrite || db.status !== "active" || s.missing === true || revert.isPending}
+                      title={
+                        caps?.renameDatabase === false
+                          ? "server admin role cannot rename databases"
+                          : canWrite
+                            ? "Revert database to this snapshot"
+                            : "requires databases:write"
+                      }
+                      disabled={!canWrite || db.status !== "active" || s.missing === true || revert.isPending || caps?.renameDatabase === false}
                     >
                       <Undo2 className="h-3.5 w-3.5" />
                     </button>
@@ -3776,8 +3827,14 @@ function SnapshotsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
                   trigger={
                     <button
                       className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-danger disabled:opacity-40"
-                      title={canWrite ? "Delete snapshot" : "requires databases:write"}
-                      disabled={!canWrite || remove.isPending}
+                      title={
+                        caps?.dropDatabase === false
+                          ? "server admin role cannot drop databases"
+                          : canWrite
+                            ? "Delete snapshot"
+                            : "requires databases:write"
+                      }
+                      disabled={!canWrite || remove.isPending || caps?.dropDatabase === false}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

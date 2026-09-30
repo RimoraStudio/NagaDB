@@ -4,3 +4,4 @@ export * from "./plans";
 export * from "./schemas";
 export * from "./identifiers";
 export * from "./engines";
+export * from "./capabilities";

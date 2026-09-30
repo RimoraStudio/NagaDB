@@ -96,6 +96,7 @@ export const servers = sqliteTable("servers", {
   status: text("status").notNull().default("unknown"),
   readOnly: integer("read_only", { mode: "boolean" }).notNull().default(false),
   env: text("env"), // dev | staging | prod | other
+  capabilities: text("capabilities"), // JSON ServerCapabilities, probed on test/create/update
   lastSeenAt: integer("last_seen_at", { mode: "timestamp" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { and, desc, eq, inArray, isNull, ne, notInArray, or } from "drizzle-orm";
-import { ApiError, type createServerSchema } from "@nagadb/shared";
+import { ApiError, assertCapability, parseCapabilities, type createServerSchema } from "@nagadb/shared";
 import type { z } from "zod";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
@@ -37,6 +37,7 @@ const pub = (s: typeof schema.servers.$inferSelect) => ({
   status: s.status,
   readOnly: s.readOnly,
   env: s.env,
+  capabilities: parseCapabilities(s.capabilities),
   lastSeenAt: s.lastSeenAt,
   createdAt: s.createdAt,
 });
@@ -182,13 +183,13 @@ export class ServersService {
         provider: input.provider,
         region: input.region,
         size: input.size,
+        capabilities: test.capabilities ? JSON.stringify(test.capabilities) : null,
         status: "ok",
         lastSeenAt: new Date(),
         createdAt: new Date(),
         updatedAt: new Date(),
       })
       .returning();
-    void test;
     return pub(s);
   }
 
@@ -198,6 +199,7 @@ export class ServersService {
     let status = s.status;
     let lastSeenAt = s.lastSeenAt;
 
+    let capabilities = s.capabilities;
     if (credsChanged) {
       const conn = {
         host: input.host ?? s.host,
@@ -206,7 +208,8 @@ export class ServersService {
         adminPassword: input.adminPassword ?? decrypt(s.adminPasswordEnc),
         ssl: input.ssl ?? s.ssl,
       };
-      await engineFor(s.engine).testConnection(conn);
+      const probe = await engineFor(s.engine).testConnection(conn);
+      capabilities = probe.capabilities ? JSON.stringify(probe.capabilities) : null;
       status = "ok";
       lastSeenAt = new Date();
     }
@@ -229,6 +232,7 @@ export class ServersService {
         size: input.size ?? s.size,
         readOnly: flags.readOnly ?? s.readOnly,
         env: flags.env !== undefined ? flags.env : s.env,
+        capabilities,
         status,
         lastSeenAt,
         updatedAt: new Date(),
@@ -280,7 +284,11 @@ export class ServersService {
       const r = await engineFor(s.engine).testConnection(connOf(s));
       await db
         .update(schema.servers)
-        .set({ status: "ok", lastSeenAt: new Date() })
+        .set({
+          status: "ok",
+          lastSeenAt: new Date(),
+          capabilities: r.capabilities ? JSON.stringify(r.capabilities) : null,
+        })
         .where(eq(schema.servers.id, id));
       return r;
     } catch (e) {
@@ -332,6 +340,7 @@ export class ServersService {
   async createDatabase(orgId: string, id: string, name: string, ownerUser?: string) {
     const s = await this.get(orgId, id);
     assertWritable(s);
+    assertCapability(s, "createDatabase", "create databases");
     await engineFor(s.engine).createDatabase(connOf(s), name, ownerUser);
     return { name };
   }
@@ -339,12 +348,14 @@ export class ServersService {
   async dropDatabase(orgId: string, id: string, name: string) {
     const s = await this.get(orgId, id);
     assertWritable(s);
+    assertCapability(s, "dropDatabase", "drop databases");
     await engineFor(s.engine).dropDatabase(connOf(s), name);
   }
 
   async createDbUser(orgId: string, id: string, name: string, password: string, dbs: { name: string; privileges: "read" | "readwrite" | "all" }[]) {
     const s = await this.get(orgId, id);
     assertWritable(s);
+    assertCapability(s, "manageRoles", "create roles");
     const conn = connOf(s);
     await engineFor(s.engine).createRole(conn, name, password);
     for (const d of dbs) await engineFor(s.engine).grantTablePrivileges(conn, d.name, name, d.privileges);
@@ -353,6 +364,7 @@ export class ServersService {
   async rotateDbUser(orgId: string, id: string, name: string) {
     const s = await this.get(orgId, id);
     assertWritable(s);
+    assertCapability(s, "manageRoles", "alter roles");
     const password = newPassword();
     await engineFor(s.engine).setRolePassword(connOf(s), name, password);
     return { name, password };
@@ -402,6 +414,7 @@ export class ServersService {
   async terminate(orgId: string, id: string, pid: number) {
     const s = await this.get(orgId, id);
     assertWritable(s);
+    assertCapability(s, "terminateBackends", "terminate connections");
     return engineFor(s.engine).terminateBackend(connOf(s), pid);
   }
 
@@ -684,6 +697,7 @@ export class ServersService {
   async dropDbUser(orgId: string, id: string, name: string) {
     const s = await this.get(orgId, id);
     assertWritable(s);
+    assertCapability(s, "manageRoles", "drop roles");
     await engineFor(s.engine).dropRole(connOf(s), name);
   }
 

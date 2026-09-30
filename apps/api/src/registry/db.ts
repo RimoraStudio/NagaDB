@@ -68,7 +68,7 @@ export async function migrate() {
       is_default INTEGER NOT NULL DEFAULT 0,
       provider TEXT, region TEXT, size TEXT,
       status TEXT NOT NULL DEFAULT 'unknown', last_seen_at INTEGER,
-      read_only INTEGER NOT NULL DEFAULT 0, env TEXT,
+      read_only INTEGER NOT NULL DEFAULT 0, env TEXT, capabilities TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS hosts (
@@ -189,7 +189,7 @@ export async function migrate() {
     );
   `);
   // additive columns for existing registries
-  for (const col of ["provider TEXT", "region TEXT", "size TEXT", "read_only INTEGER NOT NULL DEFAULT 0", "env TEXT"])
+  for (const col of ["provider TEXT", "region TEXT", "size TEXT", "read_only INTEGER NOT NULL DEFAULT 0", "env TEXT", "capabilities TEXT"])
     await client.execute(`ALTER TABLE servers ADD COLUMN ${col}`).catch(() => {});
   await client.execute(`ALTER TABLE users ADD COLUMN extra_scopes TEXT`).catch(() => {});
   await client.execute(`ALTER TABLE databases ADD COLUMN parent_id TEXT`).catch(() => {});

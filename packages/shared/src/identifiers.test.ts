@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey, quoteDbIdent, quoteIdent } from "./identifiers";
+import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, OBJ_NAME_RE, nameKey, quoteDbIdent, quoteIdent } from "./identifiers";
 
 describe("nameKey", () => {
   it("lowercases and replaces dashes, dots and spaces with underscores", () => {
@@ -41,11 +41,31 @@ describe("IDENT_RE", () => {
 describe("quoteIdent", () => {
   it("quotes a valid identifier", () => {
     expect(quoteIdent("my_db")).toBe('"my_db"');
+    expect(quoteIdent("updatedAt")).toBe('"updatedAt"');
+    expect(quoteIdent("OrderItems")).toBe('"OrderItems"');
   });
 
-  it("throws on invalid identifiers", () => {
-    expect(() => quoteIdent('x"; DROP TABLE users; --')).toThrow(/invalid identifier/);
-    expect(() => quoteIdent("1abc")).toThrow();
+  it("escapes embedded quotes instead of injecting", () => {
+    expect(quoteIdent('x"; DROP TABLE users; --')).toBe('"x""; DROP TABLE users; --"');
+  });
+
+  it("throws on unusable identifiers", () => {
+    expect(() => quoteIdent("")).toThrow(/invalid identifier/);
+    expect(() => quoteIdent("a\0b")).toThrow(/invalid identifier/);
+  });
+});
+
+describe("OBJ_NAME_RE", () => {
+  it("accepts real-world object names", () => {
+    for (const n of ["updatedAt", "OrderItems", "order-items", "user data", "a.b"]) {
+      expect(OBJ_NAME_RE.test(n), n).toBe(true);
+    }
+  });
+
+  it("rejects empty, quotes and control chars", () => {
+    for (const n of ["", 'a"b', "a\0b", "a".repeat(64)]) {
+      expect(OBJ_NAME_RE.test(n), n).toBe(false);
+    }
   });
 });
 

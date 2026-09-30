@@ -1,5 +1,6 @@
 import * as mysql from "mysql2/promise";
 import { IDENT_RE, ApiError } from "@nagadb/shared";
+import type { ServerCapabilities } from "@nagadb/shared";
 import type { Op, OpClient } from "./postgres.js";
 
 export interface ServerConn {
@@ -85,15 +86,53 @@ export async function testConnection(conn: ServerConn) {
   return withAdmin(conn, async (c) => {
     const [v] = await c.query("SELECT VERSION() v");
     const dbs = await q(c, `SELECT count(*) n FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN (${SYSTEM_SCHEMAS.map(() => "?").join(",")})`, SYSTEM_SCHEMAS);
-    const users = await q(c, `SELECT count(DISTINCT user) n FROM mysql.user`);
+    const users = await q(c, `SELECT count(DISTINCT user) n FROM mysql.user`).catch(() => [{ n: 0 }]);
+    const capabilities = await probeCapabilities(c).catch(() => null);
     return {
       ok: true as const,
       version: (v as any[])[0].v,
       latencyMs: Date.now() - start,
       databaseCount: Number(dbs[0].n),
       userCount: Number(users[0].n),
+      capabilities,
     };
   });
+}
+
+/** Global grants say what's allowed in principle; the scratch database proves CREATE/DROP for real. */
+async function probeCapabilities(c: mysql.Connection): Promise<ServerCapabilities> {
+  const grantRows = await q(c, "SHOW GRANTS FOR CURRENT_USER").catch(() => [] as any[]);
+  const privs = new Set<string>();
+  for (const row of grantRows) {
+    const line = String(Object.values(row)[0] ?? "");
+    const m = /^GRANT (.+?) ON \*\.\*/i.exec(line.trim());
+    if (m) for (const p of m[1].split(",")) privs.add(p.trim().toUpperCase());
+  }
+  const all = privs.has("ALL PRIVILEGES");
+  const has = (p: string) => all || privs.has(p);
+  const caps: ServerCapabilities = {
+    superuser: all,
+    createDatabase: has("CREATE"),
+    dropDatabase: has("DROP"),
+    renameDatabase: false, // rename is unsupported on mysql regardless of privileges
+    manageRoles: has("CREATE USER") || has("ROLE_ADMIN"),
+    cloneDatabase: has("CREATE"),
+    terminateBackends: has("CONNECTION_ADMIN") || has("SUPER"),
+  };
+  const probe = `ndb_snap_cap_${Date.now().toString(36)}`;
+  try {
+    await c.query(`CREATE DATABASE ${qi(probe)}`);
+    caps.createDatabase = true;
+    caps.cloneDatabase = true;
+    try {
+      await c.query(`DROP DATABASE ${qi(probe)}`);
+    } catch {
+      caps.dropDatabase = false;
+    }
+  } catch {
+    caps.createDatabase = caps.dropDatabase = caps.cloneDatabase = false;
+  }
+  return caps;
 }
 
 async function copyTables(c: mysql.Connection, template: string, name: string, withData: boolean) {
