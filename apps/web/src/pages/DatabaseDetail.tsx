@@ -2077,7 +2077,7 @@ export function DatabaseDetailPage() {
         <p className="mb-3 text-[12px] text-muted">
           {creds?._branch ? "Branch created. Shown once. Store it now." : "Password rotated. Shown once. Store it now."}
         </p>
-        <Card className="p-4 font-mono text-[12px]">
+        <Card className="break-all p-4 font-mono text-[12px]">
           {creds &&
             ["host", "port", "database", "user", "password"].map(
               (k) => creds[k] !== undefined && <div key={k}>{k}: {String(creds[k])}</div>,
@@ -2085,7 +2085,7 @@ export function DatabaseDetailPage() {
         </Card>
         {creds && (
           <div className="mt-3 flex items-center gap-2 rounded-md border border-line bg-surface2 px-3 py-2">
-            <code className="flex-1 truncate font-mono text-[11px] text-muted">
+            <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">
               postgres://{creds.user}:{creds.password}@{creds.host}:{creds.port}/{creds.database}?sslmode={creds.ssl}
             </code>
             <button

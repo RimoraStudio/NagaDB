@@ -359,8 +359,8 @@ export function Layout() {
                                     i > 0 && "border-t border-line/60",
                                   )}
                                 >
-                                  <span className="text-faint">{k}</span>
-                                  <span className="truncate pl-4 text-right text-muted" title={v}>{v}</span>
+                                  <span className="shrink-0 text-faint">{k}</span>
+                                  <span className="min-w-0 truncate pl-4 text-right text-muted" title={v}>{v}</span>
                                 </div>
                               ))}
                             </div>

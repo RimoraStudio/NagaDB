@@ -817,7 +817,7 @@ export function ServerDetailPage() {
       </Modal>
       <Modal open={!!creds} onClose={() => {}} title="Credentials">
         <p className="mb-3 text-[12px] text-muted">Shown once. Store them now.</p>
-        <Card className="font-mono text-[12px]">
+        <Card className="break-all p-4 font-mono text-[12px]">
           {creds &&
             ["host", "port", "database", "user", "password"].map(
               (k) => creds[k] !== undefined && <div key={k}>{k}: {String(creds[k])}</div>,
