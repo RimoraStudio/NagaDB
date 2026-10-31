@@ -116,6 +116,7 @@ export class DatabasesService {
         } else throw e;
       }
       await engineFor(server.engine).grantDb(conn, database, dbUser);
+      await engineFor(server.engine).grantTablePrivileges(conn, database, dbUser, "all");
       await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id!));
       await this.ensureDefaultBackupJob(orgId, server.id, database).catch(() => {});
       await this.notifications.notify(orgId, {

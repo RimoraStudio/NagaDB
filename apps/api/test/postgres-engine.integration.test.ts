@@ -18,7 +18,12 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
   const internalDatabase = `ndb_snap_it_${suffix}`;
   const role = `ndb_it_${suffix}_user`;
   const password = `test-${randomUUID()}`;
+  const existingTable = `managed_permissions_existing_${suffix}`;
+  const existingSequence = `managed_permissions_existing_seq_${suffix}`;
+  const futureTable = `managed_permissions_future_${suffix}`;
+  const futureSequence = `managed_permissions_future_seq_${suffix}`;
   let ownerClient: Client | undefined;
+  let migrationClient: Client | undefined;
   let engine: typeof import("../src/engine/postgres");
 
   beforeAll(async () => {
@@ -27,6 +32,20 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
     await engine.createDatabase(conn!, database, role);
     await engine.grantDb(conn!, database, role);
     await engine.createDatabase(conn!, internalDatabase);
+    migrationClient = new Client({
+      host: conn!.host,
+      port: conn!.port,
+      user: conn!.adminUser,
+      password: conn!.adminPassword,
+      database,
+      ssl: false,
+    });
+    await migrationClient.connect();
+    await migrationClient.query(`CREATE TABLE public.${existingTable} (id integer, value text)`);
+    await migrationClient.query(`CREATE SEQUENCE public.${existingSequence}`);
+    await engine.grantTablePrivileges(conn!, database, role, "all");
+    await migrationClient.query(`CREATE TABLE public.${futureTable} (id integer, value text)`);
+    await migrationClient.query(`CREATE SEQUENCE public.${futureSequence}`);
     ownerClient = new Client({
       host: conn!.host,
       port: conn!.port,
@@ -40,6 +59,7 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
 
   afterAll(async () => {
     await ownerClient?.end().catch(() => {});
+    await migrationClient?.end().catch(() => {});
     if (engine) {
       await engine.dropDatabase(conn!, internalDatabase).catch(() => {});
       await engine.dropDatabase(conn!, database).catch(() => {});
@@ -69,6 +89,28 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
     await ownerClient!.query("CREATE TABLE managed_permissions_test (id integer)");
     await ownerClient!.query("ALTER TABLE managed_permissions_test ADD COLUMN value text");
     await ownerClient!.query("DROP TABLE managed_permissions_test");
+  });
+
+  it("grants DML and sequence privileges on existing objects", async () => {
+    await ownerClient!.query(`INSERT INTO public.${existingTable} (id, value) VALUES (1, 'before')`);
+    await ownerClient!.query(`UPDATE public.${existingTable} SET value = 'updated' WHERE id = 1`);
+    const rows = await ownerClient!.query(`SELECT value FROM public.${existingTable} WHERE id = 1`);
+    expect(rows.rows[0]?.value).toBe("updated");
+    await ownerClient!.query(`DELETE FROM public.${existingTable} WHERE id = 1`);
+    await ownerClient!.query(`SELECT nextval('public.${existingSequence}')`);
+    await ownerClient!.query(`SELECT currval('public.${existingSequence}')`);
+    await ownerClient!.query(`SELECT setval('public.${existingSequence}', 20)`);
+  });
+
+  it("applies postgres default privileges to objects created after the grants", async () => {
+    await ownerClient!.query(`INSERT INTO public.${futureTable} (id, value) VALUES (1, 'before')`);
+    await ownerClient!.query(`UPDATE public.${futureTable} SET value = 'updated' WHERE id = 1`);
+    const rows = await ownerClient!.query(`SELECT value FROM public.${futureTable} WHERE id = 1`);
+    expect(rows.rows[0]?.value).toBe("updated");
+    await ownerClient!.query(`DELETE FROM public.${futureTable} WHERE id = 1`);
+    await ownerClient!.query(`SELECT nextval('public.${futureSequence}')`);
+    await ownerClient!.query(`SELECT currval('public.${futureSequence}')`);
+    await ownerClient!.query(`SELECT setval('public.${futureSequence}', 20)`);
   });
 
   it("omits the maintenance database and NagaDB physical databases from user inventory", async () => {

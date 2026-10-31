@@ -245,10 +245,27 @@ export async function grantTablePrivileges(conn: ServerConn, database: string, r
       : level === "readwrite"
         ? "SELECT, INSERT, UPDATE, DELETE, TRUNCATE"
         : "ALL PRIVILEGES";
-  const seqGrants = level === "read" ? "SELECT" : "USAGE, SELECT";
+  const seqGrants = level === "read" ? "SELECT" : "USAGE, SELECT, UPDATE";
   await withAdmin(
     conn,
     async (c) => {
+      const { rows: [privilege] } = await c.query<{ current_role: string; can_manage_postgres: boolean }>(
+        `SELECT current_user AS current_role,
+                EXISTS (
+                  SELECT 1
+                  FROM pg_roles AS migration_role
+                  WHERE migration_role.rolname = 'postgres'
+                    AND pg_has_role(current_user, migration_role.oid, 'MEMBER')
+                ) AS can_manage_postgres`,
+      );
+      if (!privilege.can_manage_postgres) {
+        throw new ApiError(
+          422,
+          "INSUFFICIENT_PRIVILEGE",
+          `cannot configure future object grants for postgres: server admin "${privilege.current_role}" must be a member of role postgres`,
+        );
+      }
+
       const { rows: schemas } = await c.query<{ nspname: string }>(
         `SELECT nspname FROM pg_namespace
          WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'`,
@@ -260,6 +277,8 @@ export async function grantTablePrivileges(conn: ServerConn, database: string, r
         await c.query(`GRANT ${seqGrants} ON ALL SEQUENCES IN SCHEMA ${sch} TO ${quoteIdent(role)}`);
         await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${sch} GRANT ${grants} ON TABLES TO ${quoteIdent(role)}`);
         await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${sch} GRANT ${seqGrants} ON SEQUENCES TO ${quoteIdent(role)}`);
+        await c.query(`ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA ${sch} GRANT ${grants} ON TABLES TO ${quoteIdent(role)}`);
+        await c.query(`ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA ${sch} GRANT ${seqGrants} ON SEQUENCES TO ${quoteIdent(role)}`);
       }
     },
     database,

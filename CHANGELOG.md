@@ -4,6 +4,12 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-10-31
+
+### Fixed
+- Newly provisioned PostgreSQL databases now grant managed roles access to existing tables and sequences, including sequence updates.
+- Default privileges now cover objects created by `postgres` migrations; provisioning reports a clear error when the configured admin cannot manage those defaults.
+
 ## [1.12.0] - 2026-10-31
 
 ### Added
