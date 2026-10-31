@@ -1,6 +1,6 @@
 {
   "name": "@nagadb/api",
-  "version": "0.0.0",
+  "version": "1.12.0",
   "private": true,
   "scripts": {
     "dev": "nest start --watch",

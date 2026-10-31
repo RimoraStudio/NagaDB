@@ -1130,8 +1130,7 @@ const sqlHighlight = HighlightStyle.define([
   { tag: [tt.operator, tt.punctuation], color: "var(--muted)" },
 ]);
 
-export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedDatabase?: string }) {
-  const canWrite = useCan("databases:write", { serverId });
+export function SqlPanel({ serverId, fixedDatabase, databaseKey }: { serverId: string; fixedDatabase?: string; databaseKey?: string }) {
   const qc = useQueryClient();
   const { data: server } = useQuery({
     queryKey: ["server", serverId],
@@ -1141,7 +1140,30 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
     queryKey: ["svdbs", serverId],
     queryFn: () => get(`/v1/servers/${serverId}/databases`),
   });
-  const [dbName, setDbName] = useState(fixedDatabase ?? "postgres");
+  const [dbName, setDbName] = useState(fixedDatabase ?? "");
+  useEffect(() => {
+    if (fixedDatabase) {
+      if (dbName !== fixedDatabase) setDbName(fixedDatabase);
+      return;
+    }
+    const available = (dbs ?? []).filter((d: any) => d.allowConnections !== false);
+    if (!available.some((d: any) => d.name === dbName) && available[0]) setDbName(available[0].name);
+  }, [fixedDatabase, dbs, dbName]);
+  const selectedDbKey = databaseKey ?? dbs?.find((d: any) => d.name === dbName)?.databaseKey ?? undefined;
+  const canWrite = useCan("databases:write", { serverId, dbKey: selectedDbKey });
+  const { data: sqlRoles } = useQuery({
+    queryKey: ["sql-roles", serverId, dbName],
+    queryFn: () => get(`/v1/servers/${serverId}/sql-roles?database=${encodeURIComponent(dbName)}`),
+    enabled: !!dbName && canWrite,
+  });
+  const [roleName, setRoleName] = useState("");
+  const selectedRole = sqlRoles?.some((role: any) => role.name === roleName)
+    ? roleName
+    : sqlRoles?.find((role: any) => role.isDefault)?.name ?? "";
+  useEffect(() => {
+    const defaultRole = sqlRoles?.find((role: any) => role.isDefault)?.name;
+    if (defaultRole && roleName !== defaultRole) setRoleName(defaultRole);
+  }, [serverId, dbName, sqlRoles]);
   const tabsKey = `ndb_sql_tabs:${serverId}:${dbName}`;
   const [tabState, setTabState] = useState(() => readTabs(tabsKey));
   const { tabs } = tabState;
@@ -1209,22 +1231,22 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
     setHistory(next);
   };
   const run = useMutation({
-    mutationFn: (s: string) => post(`/v1/servers/${serverId}/query`, { database: dbName, sql: s }),
+    mutationFn: (s: string) => post(`/v1/servers/${serverId}/query`, { database: dbName, sql: s, role: selectedRole }),
     onSuccess: (r, s) => {
       setResult(r);
       setMode("result");
       setErr(undefined);
-      pushHist({ id: Date.now(), sql: s, database: dbName, status: "ok", ms: r.ms, rowCount: r.rowCount, createdAt: Date.now() });
+      pushHist({ id: Date.now(), sql: s, database: dbName, role: r.role, status: "ok", ms: r.ms, rowCount: r.rowCount, createdAt: Date.now() });
     },
     onError: (e: any, s) => {
       setErr(`${e.message} (${e.code ?? ""})`);
       setResult(undefined);
-      pushHist({ id: Date.now(), sql: s, database: dbName, status: "error", createdAt: Date.now() });
+      pushHist({ id: Date.now(), sql: s, database: dbName, role: selectedRole, status: "error", createdAt: Date.now() });
     },
   });
   const explain = useMutation({
     mutationFn: (s: string) =>
-      post(`/v1/servers/${serverId}/query`, { database: dbName, sql: `EXPLAIN (ANALYZE true, FORMAT JSON) ${s}` }),
+      post(`/v1/servers/${serverId}/query`, { database: dbName, sql: `EXPLAIN (ANALYZE true, FORMAT JSON) ${s}`, role: selectedRole }),
     onSuccess: (r) => {
       setResult(r);
       setMode("plan");
@@ -1268,7 +1290,7 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
   const roBlocked = !!server?.readOnly && !READONLY_OK.has(firstKeyword(sql));
   const runRef = useRef<() => void>(() => {});
   runRef.current = () => {
-    if (sql.trim() && canWrite && !roBlocked && !run.isPending) run.mutate(sql);
+    if (sql.trim() && dbName && selectedRole && canWrite && !roBlocked && !run.isPending) run.mutate(sql);
   };
   const download = (content: string, name: string, type: string) => {
     const url = URL.createObjectURL(new Blob([content], { type }));
@@ -1335,7 +1357,8 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
       <div className="min-w-0 flex-1 space-y-3">
       <div className="flex items-center gap-2">
         {!fixedDatabase && (
-          <Select value={dbName} onChange={(e) => setDbName(e.target.value)}>
+          <Select aria-label="Database" value={dbName} onChange={(e) => { setDbName(e.target.value); setRoleName(""); }}>
+            {!dbName && <option value="">Select database…</option>}
             {(dbs ?? []).filter((d: any) => d.allowConnections !== false).map((d: any) => (
               <option key={d.name} value={d.name}>
                 {d.name}
@@ -1343,15 +1366,27 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
             ))}
           </Select>
         )}
+        <Select
+          aria-label="Role"
+          value={selectedRole}
+          onChange={(e) => setRoleName(e.target.value)}
+          disabled={!canWrite || !sqlRoles?.length}
+          title={canWrite ? "Run SQL as this database role" : "requires databases:write"}
+        >
+          {(sqlRoles ?? []).map((role: any) => (
+            <option key={role.name} value={role.name}>{role.label}</option>
+          ))}
+          {!sqlRoles?.length && <option value="">No available roles</option>}
+        </Select>
         <span className="font-mono text-[10px] text-faint">
-          ctrl+enter to run · {fixedDatabase ? "managed role" : "admin role"} · rows capped at 500
+          ctrl+enter to run · as {selectedRole || "—"} · rows capped at 500
           {server?.readOnly ? " · read-only" : ""}
         </span>
         <div className="ml-auto flex items-center gap-1.5">
           <Button
             variant="ghost"
             onClick={() => setSaveOpen(true)}
-            disabled={!sql.trim() || !canWrite}
+            disabled={!sql.trim() || !dbName || !canWrite}
             title={canWrite ? "Save query" : "requires databases:write"}
           >
             <Bookmark className="h-3.5 w-3.5" />
@@ -1424,14 +1459,14 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
           <Button
             variant="outline"
             onClick={() => explain.mutate(sql)}
-            disabled={explain.isPending || run.isPending || !sql.trim() || !canWrite || roBlocked}
+            disabled={explain.isPending || run.isPending || !sql.trim() || !dbName || !selectedRole || !canWrite || roBlocked}
             title={roBlocked ? "server is read-only" : canWrite ? "EXPLAIN (ANALYZE true)" : "requires databases:write"}
           >
             {explain.isPending ? "Explaining…" : "Explain"}
           </Button>
           <Button
             onClick={() => run.mutate(sql)}
-            disabled={run.isPending || explain.isPending || !sql.trim() || !canWrite || roBlocked}
+            disabled={run.isPending || explain.isPending || !sql.trim() || !dbName || !selectedRole || !canWrite || roBlocked}
             title={roBlocked ? "server is read-only" : canWrite ? undefined : "requires databases:write"}
           >
             {run.isPending ? "Running…" : "Run"}
@@ -1499,6 +1534,7 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
         <Card className="overflow-hidden">
           <div className="flex items-center gap-3 border-b border-line px-4 py-2 font-mono text-[10px] text-faint">
             <span>{result.ms}ms</span>
+            {result.role && <span>as {result.role}</span>}
             {mode === "plan" ? (
               <span>query plan</span>
             ) : (
@@ -1598,6 +1634,7 @@ export function SqlPanel({ serverId, fixedDatabase }: { serverId: string; fixedD
                   <span className="mt-0.5 block font-mono text-[10px] text-faint">
                     {h.ms != null ? `${h.ms}ms` : ""}
                     {h.rowCount != null ? ` · ${h.rowCount}r` : ""}
+                    {h.role ? ` · as ${h.role}` : ""}
                     {!fixedDatabase && ` · ${h.database}`}
                     {" · "}
                     {new Date(h.createdAt).toLocaleTimeString()}

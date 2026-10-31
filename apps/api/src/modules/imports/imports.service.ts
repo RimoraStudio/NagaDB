@@ -66,6 +66,19 @@ export class ImportsService implements OnModuleInit {
     return s;
   }
 
+  private async targetCredentials(orgId: string, serverId: string, database: string, server: typeof schema.servers.$inferSelect) {
+    const managed = await db.query.databases.findFirst({
+      where: and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.serverId, serverId),
+        eq(schema.databases.database, database),
+        eq(schema.databases.status, "active"),
+      ),
+    });
+    if (managed) return { user: managed.dbUser, password: decrypt(managed.dbPasswordEnc) };
+    return { user: server.adminUser, password: decrypt(server.adminPasswordEnc) };
+  }
+
   async start(orgId: string, serverId: string, database: string, sourceUrl: string, createdBy?: string) {
     const s = await this.serverConn(orgId, serverId);
     if (s.engine !== "postgres") throw new ApiError(422, "VALIDATION_ERROR", "import is postgres only");
@@ -106,7 +119,8 @@ export class ImportsService implements OnModuleInit {
       createdAt: new Date(),
     });
 
-    const targetUrl = `postgres://${encodeURIComponent(conn.adminUser)}:${encodeURIComponent(conn.adminPassword)}@${conn.host}:${conn.port}/${database}${conn.ssl === "disable" ? "" : "?sslmode=require"}`;
+    const target = await this.targetCredentials(orgId, serverId, database, s);
+    const targetUrl = `postgres://${encodeURIComponent(target.user)}:${encodeURIComponent(target.password)}@${conn.host}:${conn.port}/${database}${conn.ssl === "disable" ? "" : "?sslmode=require"}`;
 
     const dump = spawn("pg_dump", ["--format=custom", "--no-owner", "--no-privileges", sourceUrl]);
     const restore = spawn("pg_restore", ["--no-owner", "--no-privileges", `--dbname=${targetUrl}`]);
@@ -116,18 +130,22 @@ export class ImportsService implements OnModuleInit {
 
     let stderr = "";
     liveLog.set(id, "");
+    const scrub = (text: string) =>
+      text
+        .replaceAll(target.password, "***")
+        .replaceAll(encodeURIComponent(target.password), "***")
+        .replaceAll(conn.adminPassword, "***");
     const append = (d: Buffer) => {
-      const s = d.toString().replaceAll(conn.adminPassword, "***");
+      const s = scrub(d.toString());
       stderr += s;
       liveLog.set(id, (liveLog.get(id) ?? "").concat(s).slice(-8000));
     };
     dump.stderr.on("data", append);
     restore.stderr.on("data", append);
-    dump.stderr.pipe(process.stderr);
 
     restore.on("close", async (code) => {
       running.delete(id);
-      const scrubbed = stderr.replaceAll(conn.adminPassword, "***").slice(-2000);
+      const scrubbed = scrub(stderr).slice(-2000);
       const status = code === 0 ? "completed" : "failed";
       await db
         .update(schema.importJobs)
@@ -197,7 +215,8 @@ export class ImportsService implements OnModuleInit {
       createdAt: new Date(),
     });
 
-    const targetUrl = `postgres://${encodeURIComponent(conn.adminUser)}:${encodeURIComponent(conn.adminPassword)}@${conn.host}:${conn.port}/${database}${conn.ssl === "disable" ? "" : "?sslmode=require"}`;
+    const target = await this.targetCredentials(orgId, serverId, database, s);
+    const targetUrl = `postgres://${encodeURIComponent(target.user)}:${encodeURIComponent(target.password)}@${conn.host}:${conn.port}/${database}${conn.ssl === "disable" ? "" : "?sslmode=require"}`;
 
     if (isSql) {
       // Plain SQL executes verbatim under the connection's role. Spool + scan for
@@ -241,7 +260,7 @@ export class ImportsService implements OnModuleInit {
     running.set(id, proc);
     stream.pipe(proc.stdin);
     stream.on("error", () => proc.stdin.destroy());
-    this.watchFileProc(id, proc, orgId, database, filename, createdBy, conn.adminPassword, serverId);
+    this.watchFileProc(id, proc, orgId, database, filename, createdBy, target.password, serverId);
 
     return { jobId: id, status: "running" };
   }

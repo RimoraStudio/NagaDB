@@ -34,6 +34,9 @@ import {
   Cable,
   ServerCog,
   Shield,
+  Download,
+  X,
+  BookOpen,
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { post, get, patch, setToken, isCommunity, getMaintenance } from "./api";
@@ -187,6 +190,10 @@ export function Layout() {
     queryFn: () => get("/v1/meta"),
     refetchInterval: 30000,
   });
+  const latestRelease = meta?.edition === "community" ? meta.latestRelease : null;
+  const hasUpdate = !!latestRelease?.version && isNewerVersion(latestRelease.version, meta?.version);
+  const [dismissedUpdate, setDismissedUpdate] = useState(() => localStorage.getItem("nagadb-dismissed-update") ?? "");
+  const [changelogOpen, setChangelogOpen] = useState(false);
   const logout = useMutation({
     mutationFn: () => post("/v1/auth/logout"),
     onSettled: () => {
@@ -535,6 +542,18 @@ export function Layout() {
         <div className="p-3 pt-1">
           <OrgPicker current={org?.org} />
         </div>
+        {meta?.version && (
+          <button
+            type="button"
+            onClick={() => setChangelogOpen(true)}
+            className="mx-3 mb-3 flex items-center gap-2 rounded-md border border-border px-3 py-2 text-left text-[11px] text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            aria-label={`NagaDB version ${meta.version}. Open changelog`}
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="min-w-0 flex-1">Changelog</span>
+            <span className="font-mono text-faint">v{meta.version}</span>
+          </button>
+        )}
       </aside>
 
       {databaseKey && (tab === "tables") && database && (
@@ -552,6 +571,30 @@ export function Layout() {
           <div className="flex shrink-0 items-center gap-2 border-b border-warn/30 bg-warn/10 px-5 py-2 text-[12.5px] text-warn">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             {maint.message || "Maintenance mode is enabled."}
+          </div>
+        )}
+        {hasUpdate && dismissedUpdate !== latestRelease.version && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-accent/25 bg-accent/10 px-5 py-2 text-[12.5px] text-text">
+            <Download className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="min-w-0 flex-1">
+              NagaDB <span className="font-mono text-accent">v{latestRelease.version}</span> is available
+              <span className="text-muted"> (current: v{meta.version}).</span>
+            </span>
+            <a href={latestRelease.url} target="_blank" rel="noreferrer" className="shrink-0 font-medium text-accent hover:underline">
+              Release notes
+            </a>
+            <button
+              type="button"
+              aria-label="Dismiss update notice"
+              title="Dismiss until the next release"
+              onClick={() => {
+                localStorage.setItem("nagadb-dismissed-update", latestRelease.version);
+                setDismissedUpdate(latestRelease.version);
+              }}
+              className="ml-1 rounded p-0.5 text-muted hover:bg-accent/10 hover:text-text"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
         <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-3 border-b border-border bg-bg/80 px-5 backdrop-blur">
@@ -584,8 +627,76 @@ export function Layout() {
           <Outlet />
         </div>
       </main>
+      <Modal open={changelogOpen} onClose={() => setChangelogOpen(false)} title={`What's new · v${meta?.version ?? "—"}`}>
+        <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
+          {meta?.changelog?.notes ? (
+            <ChangelogNotes notes={meta.changelog.notes} />
+          ) : (
+            <p className="text-[13px] leading-6 text-muted">No changelog notes are available for this version yet.</p>
+          )}
+          {meta?.changelog?.version === "Unreleased" && (
+            <p className="border-t border-border pt-3 text-[11px] text-faint">These notes are from the current development changelog.</p>
+          )}
+        </div>
+      </Modal>
     </div>
   );
+}
+
+function ChangelogNotes({ notes }: { notes: string }) {
+  const blocks: (
+    | { type: "heading" | "paragraph"; text: string }
+    | { type: "list"; items: string[] }
+  )[] = [];
+  for (const line of notes.split(/\r?\n/)) {
+    if (line.startsWith("### ")) blocks.push({ type: "heading", text: line.slice(4) });
+    else if (line.startsWith("- ")) {
+      const last = blocks[blocks.length - 1];
+      if (last?.type === "list") last.items.push(line.slice(2));
+      else blocks.push({ type: "list", items: [line.slice(2)] });
+    } else if (line.trim()) blocks.push({ type: "paragraph", text: line });
+  }
+
+  return (
+    <div className="space-y-4">
+      {blocks.map((block, index) => {
+        if (block.type === "heading")
+          return <h3 key={index} className="pt-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-faint">{block.text}</h3>;
+        if (block.type === "list")
+          return (
+            <ul key={index} className="list-disc space-y-2 pl-5 text-[13px] leading-5 text-muted marker:text-accent">
+              {block.items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}
+            </ul>
+          );
+        return <p key={index} className="text-[13px] leading-5 text-muted">{block.text}</p>;
+      })}
+    </div>
+  );
+}
+
+function isNewerVersion(latest: string, current?: string) {
+  const parse = (version?: string) => {
+    const match = version?.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+    return match ? { numbers: match.slice(1, 4).map(Number), prerelease: match[4]?.split(".") ?? [] } : null;
+  };
+  const a = parse(latest);
+  const b = parse(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a.numbers[i] !== b.numbers[i]) return a.numbers[i] > b.numbers[i];
+  }
+  if (a.prerelease.length === 0 || b.prerelease.length === 0) return a.prerelease.length === 0 && b.prerelease.length > 0;
+  for (let i = 0; i < Math.max(a.prerelease.length, b.prerelease.length); i++) {
+    if (a.prerelease[i] === undefined) return false;
+    if (b.prerelease[i] === undefined) return true;
+    if (a.prerelease[i] === b.prerelease[i]) continue;
+    const an = /^\d+$/.test(a.prerelease[i]);
+    const bn = /^\d+$/.test(b.prerelease[i]);
+    if (an && bn) return Number(a.prerelease[i]) > Number(b.prerelease[i]);
+    if (an !== bn) return !an;
+    return a.prerelease[i] > b.prerelease[i];
+  }
+  return false;
 }
 
 function timeAgo(d: string | Date) {

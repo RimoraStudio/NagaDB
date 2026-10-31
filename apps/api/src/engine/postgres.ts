@@ -1,6 +1,7 @@
 import { Client } from "pg";
 import { quoteIdent, quoteDbIdent, OBJ_NAME_RE } from "@nagadb/shared";
 import { ApiError } from "@nagadb/shared";
+import { postgresUserDatabasePredicate } from "./database-visibility.js";
 import type { ServerCapabilities } from "@nagadb/shared";
 
 export interface ServerConn {
@@ -60,7 +61,7 @@ export async function testConnection(conn: ServerConn) {
   const start = Date.now();
   return withAdmin(conn, async (c) => {
     const v = await c.query<{ v: string }>("SHOW server_version");
-    const dbs = await c.query<{ n: string }>("SELECT count(*)::text n FROM pg_database WHERE NOT datistemplate");
+    const dbs = await c.query<{ n: string }>(`SELECT count(*)::text n FROM pg_database WHERE ${postgresUserDatabasePredicate()}`);
     const users = await c.query<{ n: string }>("SELECT count(*)::text n FROM pg_roles");
     const capabilities = await probeCapabilities(c).catch(() => null);
     return {
@@ -364,7 +365,7 @@ export async function listDatabases(conn: ServerConn) {
               s.stats_reset::text "statsReset", age(d.datfrozenxid) "xidAge"
        FROM pg_database d
        LEFT JOIN pg_stat_database s ON s.datname = d.datname
-       WHERE NOT d.datistemplate ORDER BY pg_database_size(d.datname) DESC`,
+       WHERE ${postgresUserDatabasePredicate("d")} ORDER BY pg_database_size(d.datname) DESC`,
     );
     return r.rows.map((r) => ({
       name: r.name,
@@ -518,7 +519,7 @@ export async function serverInfo(conn: ServerConn) {
     const stats = await c.query<{ n: string; size: string; conns: string }>(
       `SELECT count(*)::text n, coalesce(sum(pg_database_size(datname)),0)::text size,
               (SELECT count(*)::text FROM pg_stat_activity) conns
-       FROM pg_database WHERE NOT datistemplate`,
+        FROM pg_database WHERE ${postgresUserDatabasePredicate()}`,
     );
     const connStates = await c.query<{ state: string; n: string }>(
       `SELECT coalesce(state,'other') state, count(*)::text n FROM pg_stat_activity GROUP BY 1`,
@@ -526,7 +527,7 @@ export async function serverInfo(conn: ServerConn) {
     const topDbs = await c.query<{ name: string; size: string; conns: string }>(
       `SELECT d.datname name, pg_database_size(d.datname)::text size,
               (SELECT count(*)::text FROM pg_stat_activity a WHERE a.datname = d.datname) conns
-       FROM pg_database d WHERE NOT d.datistemplate
+        FROM pg_database d WHERE ${postgresUserDatabasePredicate("d")}
        ORDER BY pg_database_size(d.datname) DESC LIMIT 8`,
     );
     const xact = await c.query<{ commit: string; rollback: string; deadlocks: string; age: string }>(
@@ -1736,7 +1737,7 @@ export const opCatalog = () =>
 export async function serverStats(conn: ServerConn) {
   return withAdmin(conn, async (c) => {
     const dbs = await c.query<{ n: string; size: string }>(
-      `SELECT count(*)::text n, coalesce(sum(pg_database_size(datname)),0)::text size FROM pg_database WHERE NOT datistemplate`,
+      `SELECT count(*)::text n, coalesce(sum(pg_database_size(datname)),0)::text size FROM pg_database WHERE ${postgresUserDatabasePredicate()}`,
     );
     const conns = await c.query<{ n: string; active: string }>(
       `SELECT count(*)::text n, count(*) FILTER (WHERE state = 'active')::text active FROM pg_stat_activity`,
@@ -1748,7 +1749,7 @@ export async function serverStats(conn: ServerConn) {
     );
     const topDbs = await c.query<{ name: string; size: string }>(
       `SELECT datname name, pg_database_size(datname)::text size FROM pg_database
-       WHERE NOT datistemplate ORDER BY pg_database_size(datname) DESC LIMIT 3`,
+       WHERE ${postgresUserDatabasePredicate()} ORDER BY pg_database_size(datname) DESC LIMIT 3`,
     );
     return {
       databaseCount: Number(dbs.rows[0].n),
@@ -1772,7 +1773,7 @@ export async function dbStats(conn: ServerConn) {
               pg_database_size(d.datname)::text size
        FROM pg_database d
        LEFT JOIN pg_stat_database s ON s.datname = d.datname
-       WHERE NOT d.datistemplate AND d.datallowconn`,
+        WHERE ${postgresUserDatabasePredicate("d")} AND d.datallowconn`,
     );
     return r.rows.map((x) => ({
       name: x.name,

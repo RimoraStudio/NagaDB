@@ -2,8 +2,9 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } fr
 import type { Request } from "express";
 import { and, count, desc, eq, gt, isNull, like, or } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { ApiError, PLANS, PLAN_PRICES, scopeAllows, type Plan, type PlanLimits } from "@nagadb/shared";
 import { planLimits } from "../plans/plan.service.js";
@@ -17,8 +18,62 @@ import { RequireScope } from "../auth/scopes.decorator.js";
 import { activatePayment, paymentStatus } from "../billing/billing.service.js";
 import { Public } from "../auth/public.decorator.js";
 import { EDITION } from "../../common/edition.js";
+import { APP_VERSION } from "../../common/version.js";
+import { parseChangelog } from "./changelog.js";
 
 const startedAt = Date.now();
+const UPDATE_CHECK_URL = "https://api.github.com/repos/RimoraStudio/nagadb-communities/releases/latest";
+let releaseCheck: { value: { version: string; url: string } | null; expiresAt: number } | undefined;
+let releaseCheckPending: Promise<{ version: string; url: string } | null> | undefined;
+let changelogContent: Promise<string> | undefined;
+
+async function currentChangelog(version: string) {
+  changelogContent ??= (async () => {
+    for (const path of [resolve(process.cwd(), "CHANGELOG.md"), resolve(process.cwd(), "../../CHANGELOG.md")]) {
+      try {
+        return await readFile(path, "utf8");
+      } catch {}
+    }
+    return "";
+  })();
+
+  const markdown = await changelogContent;
+  return parseChangelog(markdown, version);
+}
+
+async function latestCommunityRelease() {
+  if (process.env.NAGADB_UPDATE_CHECK === "0") return null;
+  if (releaseCheck && releaseCheck.expiresAt > Date.now()) return releaseCheck.value;
+  if (releaseCheckPending) return releaseCheckPending;
+
+  releaseCheckPending = (async () => {
+    let value: { version: string; url: string } | null = null;
+    let cacheMs = 5 * 60_000;
+    try {
+      const response = await fetch(UPDATE_CHECK_URL, {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "NagaDB-update-check" },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (response.ok) {
+        const release = (await response.json()) as { tag_name?: unknown; html_url?: unknown };
+        if (typeof release.tag_name === "string" && typeof release.html_url === "string") {
+          value = { version: release.tag_name.replace(/^v/, ""), url: release.html_url };
+          cacheMs = 60 * 60_000;
+        }
+      }
+    } catch {
+      // Update checks are best-effort; an unavailable release service must not affect the app.
+    }
+    releaseCheck = { value, expiresAt: Date.now() + cacheMs };
+    return value;
+  })();
+
+  try {
+    return await releaseCheckPending;
+  } finally {
+    releaseCheckPending = undefined;
+  }
+}
 
 function requireAdmin(req: Request) {
   if (!req.caller?.isAdmin) throw new ApiError(403, "FORBIDDEN", "platform admin required");
@@ -48,15 +103,19 @@ export class AdminController {
   @Get("health")
   @Public()
   health() {
-    return { ok: true, version: "0.0.0", uptime: Math.floor((Date.now() - startedAt) / 1000) };
+    return { ok: true, version: APP_VERSION, uptime: Math.floor((Date.now() - startedAt) / 1000) };
   }
 
   @Get("meta")
   @Public()
   async meta() {
     const reg = await getSetting("registration_open");
+    const version = APP_VERSION;
     return {
       edition: EDITION,
+      version,
+      changelog: await currentChangelog(version),
+      latestRelease: EDITION === "community" ? await latestCommunityRelease() : null,
       maintenance: await maintenanceState(),
       registration: reg === "invite" ? "invite" : reg === "0" ? "closed" : "open",
     };
@@ -764,19 +823,7 @@ export class AdminController {
     try {
       sqliteDbSizeBytes = statSync(config.sqlitePath).size;
     } catch {}
-    let version = "0.0.0";
-    for (const up of ["../../package.json", "../../../package.json"]) {
-      const p = join(__dirname, up);
-      if (existsSync(p)) {
-        try {
-          const pkg = JSON.parse(readFileSync(p, "utf8")) as { name?: string; version?: string };
-          if (pkg.name === "@nagadb/api" && pkg.version) {
-            version = pkg.version;
-            break;
-          }
-        } catch {}
-      }
-    }
+    const version = APP_VERSION;
     const mem = process.memoryUsage();
     await this.audit.log(req.caller!.orgId, "admin.system", "platform", undefined, `user:${req.caller!.id}`);
     return {

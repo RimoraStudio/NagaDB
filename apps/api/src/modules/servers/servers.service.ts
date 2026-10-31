@@ -8,6 +8,8 @@ import type { z } from "zod";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
+import { isHiddenPostgresDatabase } from "../../engine/database-visibility.js";
+import { managedSqlRole, unmanagedSqlRole } from "./sql-roles.js";
 import { backupsDir } from "../databases/dump.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 
@@ -309,7 +311,9 @@ export class ServersService {
     const s = await this.get(orgId, id);
     const dbs = await engineFor(s.engine).listDatabases(connOf(s));
     const ts = await db.select().from(schema.databases).where(eq(schema.databases.serverId, id));
-    return dbs.map((d) => ({ ...d, databaseKey: ts.find((t) => t.database === d.name)?.key ?? null }));
+    return dbs
+      .filter((d) => s.engine !== "postgres" || !isHiddenPostgresDatabase(d.name))
+      .map((d) => ({ ...d, databaseKey: ts.find((t) => t.database === d.name)?.key ?? null }));
   }
 
   async users(orgId: string, id: string) {
@@ -553,7 +557,34 @@ export class ServersService {
     return engineFor(s.engine).deleteRows(connOf(s), dbName, sch, tbl, wheres);
   }
 
-  async runSql(orgId: string, id: string, dbName: string, sql: string, actor?: string) {
+  async sqlRoles(orgId: string, id: string, dbName: string) {
+    const s = await this.get(orgId, id);
+    const managed = await db.query.databases.findFirst({
+      where: and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.serverId, id),
+        eq(schema.databases.database, dbName),
+        eq(schema.databases.status, "active"),
+      ),
+    });
+    if (!managed) return [{ name: s.adminUser, label: `${s.adminUser} · server admin`, level: "admin", isDefault: true }];
+
+    const users = await db
+      .select({ name: schema.databaseUsers.name, level: schema.databaseUsers.level })
+      .from(schema.databaseUsers)
+      .where(and(eq(schema.databaseUsers.databaseId, managed.id), ne(schema.databaseUsers.name, managed.dbUser)));
+    return [
+      { name: managed.dbUser, label: `${managed.dbUser} · owner`, level: "owner", isDefault: true },
+      ...users.map((user) => ({
+        name: user.name,
+        label: `${user.name} · ${user.level}`,
+        level: user.level,
+        isDefault: false,
+      })),
+    ];
+  }
+
+  async runSql(orgId: string, id: string, dbName: string, sql: string, actor?: string, requestedRole?: string) {
     const s = await this.get(orgId, id);
     if (s.readOnly) assertReadOnlySql(sql);
     const rec = {
@@ -572,14 +603,29 @@ export class ServersService {
         eq(schema.databases.database, dbName),
       ),
     });
-    const conn =
-      managed && managed.status === "active"
-        ? { host: s.host, port: s.port, adminUser: managed.dbUser, adminPassword: decrypt(managed.dbPasswordEnc), ssl: s.ssl }
-        : connOf(s);
+    let runAs = s.adminUser;
+    let conn = connOf(s);
+    if (managed && managed.status === "active") {
+      const users = await db
+        .select({ name: schema.databaseUsers.name, passwordEnc: schema.databaseUsers.passwordEnc })
+        .from(schema.databaseUsers)
+        .where(and(eq(schema.databaseUsers.databaseId, managed.id), ne(schema.databaseUsers.name, managed.dbUser)));
+      const selected = managedSqlRole(
+        { name: managed.dbUser, password: decrypt(managed.dbPasswordEnc) },
+        users.map((user) => ({ name: user.name, password: decrypt(user.passwordEnc) })),
+        requestedRole,
+      );
+      runAs = selected.name;
+      conn = { host: s.host, port: s.port, adminUser: selected.name, adminPassword: selected.password, ssl: s.ssl };
+    } else {
+      const selected = unmanagedSqlRole({ name: s.adminUser, password: decrypt(s.adminPasswordEnc) }, requestedRole);
+      runAs = selected.name;
+      conn = { ...conn, adminUser: selected.name, adminPassword: selected.password };
+    }
     try {
       const r = await engineFor(s.engine).runSql(conn, dbName, sql);
       await this.recordHistory({ ...rec, status: "ok", ms: r.ms, rowCount: r.rowCount });
-      return r;
+      return { ...r, role: runAs };
     } catch (e) {
       await this.recordHistory({ ...rec, status: "error", error: e instanceof Error ? e.message.slice(0, 500) : "error" });
       throw e;

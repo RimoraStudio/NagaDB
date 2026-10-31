@@ -14,6 +14,7 @@ RUN pnpm --filter @nagadb/api deploy --prod --legacy /out
 
 # ---------- runtime ----------
 FROM node:24-slim
+ARG NAGADB_VERSION=1.12.0
 # pg_dump must be >= the managed server major (PGDG carries the latest client)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
@@ -23,9 +24,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends postgresql-client-18 \
  && rm -rf /var/lib/apt/lists/* /tmp/pgdg.asc
 WORKDIR /app
-ENV NODE_ENV=production SQLITE_PATH=/data/nagadb.db
+ENV NODE_ENV=production SQLITE_PATH=/data/nagadb.db NAGADB_VERSION=${NAGADB_VERSION}
 COPY --from=build /out .
 COPY --from=build /repo/apps/web/dist ./public
+COPY CHANGELOG.md ./CHANGELOG.md
 RUN mkdir -p /data
 EXPOSE 4100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \

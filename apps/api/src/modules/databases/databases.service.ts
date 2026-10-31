@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { ApiError, assertCapability, DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey, parseCapabilities } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
@@ -440,6 +440,13 @@ export class DatabasesService {
       .from(schema.databases)
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
     if (!t || t.status === "deprovisioned") return;
+    if (t.status === "provisioning" || t.status === "deprovisioning")
+      throw new ApiError(409, "DATABASE_BUSY", "database is currently provisioning or deleting");
+    const [child] = await db
+      .select({ id: schema.databases.id })
+      .from(schema.databases)
+      .where(and(eq(schema.databases.parentId, t.id), eq(schema.databases.orgId, orgId), ne(schema.databases.status, "deprovisioned")));
+    if (child) throw new ApiError(409, "DATABASE_HAS_BRANCHES", "delete this database's branches before deleting the database");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
     if (!force) assertCapability(s, "dropDatabase", "drop databases");
@@ -632,7 +639,7 @@ export class DatabasesService {
     if (!empty) throw new ApiError(422, "TARGET_NOT_EMPTY", "target database already has user tables");
 
     try {
-      await runPgRestore(s, t.database, path);
+      await runPgRestore(s, t.database, path, { user: t.dbUser, password: decrypt(t.dbPasswordEnc) });
     } catch (e) {
       await this.notifications.notify(orgId, {
         userId: input.actorId,
@@ -879,9 +886,9 @@ export class DatabasesService {
     const conn = connOf(s);
     const eng = engineFor(s.engine);
     const tempName = DatabasesService.snapName("ndb_rs_");
-    await eng.createDatabase(conn, tempName);
+    await eng.createDatabase(conn, tempName, t.dbUser);
     try {
-      await runPgRestore(s, tempName, path);
+      await runPgRestore(s, tempName, path, { user: t.dbUser, password: decrypt(t.dbPasswordEnc) });
     } catch (e) {
       await eng.dropDatabase(conn, tempName).catch(() => {});
       throw e;

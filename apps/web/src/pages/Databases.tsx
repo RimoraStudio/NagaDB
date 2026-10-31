@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, AlertTriangle, Database, GitBranch, KeyRound, Plus, Server, Trash2 } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import clsx from "clsx";
+import { scopeAllows } from "@nagadb/shared";
+import { toast } from "sonner";
 import { del, get, post } from "../api";
 import { Badge, Button, Card, Confirm, Empty, Field, Input, MiniSelect, Modal, PageHeader, Select, SkeletonRows, StatusDot } from "../components/ui";
 import { EngineIcon, engineIconFor } from "./Servers";
@@ -20,6 +22,7 @@ export function DatabasesPage() {
   const { data, isLoading } = useQuery({ queryKey: ["databases"], queryFn: () => get("/v1/databases") });
   const { data: servers } = useQuery({ queryKey: ["servers"], queryFn: () => get("/v1/servers") });
   const { data: metrics } = useQuery({ queryKey: ["metrics"], queryFn: () => get("/v1/metrics") });
+  const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => get("/v1/auth/me") });
   const [serverSel, setServerSel] = useState<string>();
 
   const srvStatus = (id: string) => metrics?.find((m: any) => m.serverId === id)?.status;
@@ -41,6 +44,11 @@ export function DatabasesPage() {
   });
   const remove = useMutation({
     mutationFn: (key: string) => del(`/v1/databases/${key}`),
+    onSuccess: (_r, key) => {
+      toast.success(`${key} deleted`);
+      qc.invalidateQueries({ queryKey: ["databases"] });
+    },
+    onError: (e: any, key) => toast.error(`Could not delete ${key}`, { description: e.message }),
     onSettled: () => qc.invalidateQueries({ queryKey: ["databases"] }),
   });
   const create = useMutation({
@@ -193,7 +201,7 @@ export function DatabasesPage() {
                           <span>ssl {t.ssl ?? "require"}</span>
                           <span>{new Date(t.createdAt).toLocaleDateString("en-GB")}</span>
                         </div>
-                        {t.status !== "deprovisioned" && (
+                          {t.status !== "deprovisioned" && (
                           <div className="mt-2.5 flex items-center justify-end gap-1 border-t border-line pt-2.5">
                             {t.status === "active" && (
                               <Confirm
@@ -212,10 +220,11 @@ export function DatabasesPage() {
                                 }
                               />
                             )}
+                            {scopeAllows(me?.caller?.scopes ?? [], "databases:write", { serverId: t.serverId, dbKey: t.key }) && (
                             <Confirm
-                              title={`Deprovision ${t.key}?`}
-                              desc="This drops the database and its user on the server. It cannot be undone."
-                              confirmLabel="Deprovision"
+                              title={`Delete database ${t.key}?`}
+                              desc="This permanently drops the database, its managed users, and snapshots from the server. It cannot be undone."
+                              confirmLabel="Delete database"
                               destructive
                               requireText={t.key}
                               onConfirm={() => remove.mutate(t.key)}
@@ -223,12 +232,22 @@ export function DatabasesPage() {
                                 <Button
                                   variant="ghost"
                                   className="hover:text-danger"
+                                  disabled={remove.isPending || t.status === "provisioning" || t.status === "deprovisioning" || (t.branchCount ?? 0) > 0 || t.serverCaps?.dropDatabase === false}
+                                  title={
+                                    t.serverCaps?.dropDatabase === false
+                                      ? "server admin role cannot drop databases"
+                                      : (t.branchCount ?? 0) > 0
+                                        ? "delete this database's branches first"
+                                        : "Delete database and its managed users"
+                                  }
+                                  aria-label={`Delete database ${t.key}`}
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                  <Trash2 className="h-3.5 w-3.5" /> Delete
                                 </Button>
                               }
                             />
+                            )}
                           </div>
                         )}
                       </Card>

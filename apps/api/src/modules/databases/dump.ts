@@ -22,11 +22,12 @@ export function scrubSecrets(msg: string, ...secrets: (string | undefined | null
   return out.replace(/postgres(ql)?:\/\/[^\s/@]+:[^\s@]+@/g, "postgres://***:***@").slice(-500);
 }
 
-function connUrl(s: typeof schema.servers.$inferSelect, database: string) {
-  const pw = decrypt(s.adminPasswordEnc);
+function connUrl(s: typeof schema.servers.$inferSelect, database: string, credentials?: { user: string; password: string }) {
+  const pw = credentials?.password ?? decrypt(s.adminPasswordEnc);
+  const user = credentials?.user ?? s.adminUser;
   return {
     pw,
-    url: `postgres://${encodeURIComponent(s.adminUser)}:${encodeURIComponent(pw)}@${s.host}:${s.port}/${database}${s.ssl === "disable" ? "" : "?sslmode=require"}`,
+    url: `postgres://${encodeURIComponent(user)}:${encodeURIComponent(pw)}@${s.host}:${s.port}/${database}${s.ssl === "disable" ? "" : "?sslmode=require"}`,
   };
 }
 
@@ -47,8 +48,13 @@ export async function runPgDump(s: typeof schema.servers.$inferSelect, database:
   }
 }
 
-export async function runPgRestore(s: typeof schema.servers.$inferSelect, database: string, file: string) {
-  const { pw, url } = connUrl(s, database);
+export async function runPgRestore(
+  s: typeof schema.servers.$inferSelect,
+  database: string,
+  file: string,
+  credentials?: { user: string; password: string },
+) {
+  const { pw, url } = connUrl(s, database, credentials);
   const proc = spawn("pg_restore", ["--no-owner", "--no-privileges", `--dbname=${url}`, file]);
   let stderr = "";
   const spawnErrs: string[] = [];

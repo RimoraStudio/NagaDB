@@ -471,14 +471,24 @@ export class ServersController {
   @Post(":id/query")
   @RequireScope("databases:write")
   async sql(@Req() req: Request, @Param("id") id: string, @Body() body: unknown) {
-    const b = (body ?? {}) as { database?: string; sql?: string };
+    const b = (body ?? {}) as { database?: string; sql?: string; role?: string };
     const sql = String(b.sql ?? "").trim();
     if (!sql) throw new ApiError(422, "VALIDATION_ERROR", "sql required");
     if (sql.length > 50_000) throw new ApiError(422, "VALIDATION_ERROR", "sql too long");
     const dbName = String(b.database ?? "postgres");
-    const r = await this.servers.runSql(req.caller!.orgId, id, dbName, sql, actor(req));
-    await this.audit.log(req.caller!.orgId, "sql.run", dbName, { ms: r.ms, rows: r.rowCount }, actor(req));
+    const role = typeof b.role === "string" ? b.role.trim() : undefined;
+    if (role && (role.length > 128 || /[\u0000-\u001f]/.test(role)))
+      throw new ApiError(422, "VALIDATION_ERROR", "invalid SQL role");
+    const r = await this.servers.runSql(req.caller!.orgId, id, dbName, sql, actor(req), role || undefined);
+    await this.audit.log(req.caller!.orgId, "sql.run", dbName, { ms: r.ms, rows: r.rowCount, role: r.role }, actor(req));
     return r;
+  }
+
+  @Get(":id/sql-roles")
+  @RequireScope("databases:write")
+  sqlRoles(@Req() req: Request, @Param("id") id: string, @Query("database") database?: string) {
+    if (!database) throw new ApiError(422, "VALIDATION_ERROR", "database is required");
+    return this.servers.sqlRoles(req.caller!.orgId, id, database);
   }
 
   @Get(":id/query/history")

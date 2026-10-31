@@ -1615,25 +1615,25 @@ export function DatabaseDetailPage() {
             </div>
             <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
               <div>
-                <div className="text-[13px] font-medium">Deprovision database</div>
+                <div className="text-[13px] font-medium">Delete database</div>
                 <div className="text-[12px] text-muted">
-                  Drops <span className="font-mono">{database.database}</span> and its user on the server. Cannot be undone.
+                  Permanently drops <span className="font-mono">{database.database}</span>, managed users, and snapshots from the server. Cannot be undone.
                 </div>
               </div>
               <Confirm
-                title={`Deprovision ${database.key}?`}
-                desc={`Drops database ${database.database} and its user. All data is lost.`}
-                confirmLabel="Deprovision"
+                title={`Delete database ${database.key}?`}
+                desc={`Permanently drops database ${database.database}, managed users, and snapshots. All data is lost.`}
+                confirmLabel="Delete database"
                 destructive
                 requireText={database.key}
                 onConfirm={() => remove.mutate()}
                 trigger={
                   <Button
                     variant="danger"
-                    disabled={!canWrite || database.status === "deprovisioned" || caps?.dropDatabase === false}
-                    title={caps?.dropDatabase === false ? "server admin role cannot drop databases" : undefined}
+                    disabled={!canWrite || remove.isPending || database.status !== "active" && database.status !== "failed" || caps?.dropDatabase === false}
+                    title={caps?.dropDatabase === false ? "server admin role cannot drop databases" : !canWrite ? "requires databases:write" : undefined}
                   >
-                    <Trash2 className="h-3.5 w-3.5" /> Deprovision
+                    <Trash2 className="h-3.5 w-3.5" /> Delete database
                   </Button>
                 }
               />
@@ -1641,7 +1641,7 @@ export function DatabaseDetailPage() {
             {deprovError && (
               <div className="mt-3 flex items-center justify-between rounded-md border border-warn/30 bg-warn/10 p-3">
                 <div className="text-[12px] text-warn">
-                  <span className="font-medium">Deprovision failed:</span> {deprovError}
+                  <span className="font-medium">Delete failed:</span> {deprovError}
                 </div>
                 <Confirm
                   title={`Force forget ${database.key}?`}
@@ -1794,7 +1794,7 @@ export function DatabaseDetailPage() {
 
       {tab === "insights" && <InsightsPanel db={database} />}
 
-      {tab === "sql" && <SqlPanel serverId={database.serverId} fixedDatabase={database.database} />}
+      {tab === "sql" && <SqlPanel serverId={database.serverId} fixedDatabase={database.database} databaseKey={key} />}
 
       <Modal open={importOpen} onClose={() => setImportOpen(false)} title={`Import into ${database.database}`}>
             <div className="mb-3 flex gap-1 rounded-lg border border-line bg-surface2 p-1">

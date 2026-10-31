@@ -9,7 +9,11 @@ env:
   IMAGE: ghcr.io/rimorastudio/nagadb
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -25,6 +29,41 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - id: release_version
+        name: Validate release version
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PACKAGE_VERSION="$(node -e "const p=['package.json','apps/api/package.json','apps/web/package.json','packages/shared/package.json'].map(f=>require('./'+f)); if(new Set(p.map(x=>x.version)).size!==1) process.exit(2); console.log(p[0].version)")"
+          if [ "$TAG_VERSION" != "$PACKAGE_VERSION" ]; then
+            echo "Release tag v$TAG_VERSION must match all workspace package versions ($PACKAGE_VERSION)" >&2
+            exit 1
+          fi
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          node - "$TAG_VERSION" "$NOTES_FILE" <<'NODE'
+          const fs = require("node:fs");
+          const [version, output] = process.argv.slice(2);
+          const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+          const versionFromHeading = (line) => {
+            const match = line.match(/^##\s+\[?([^\]]+)\]?(?:\s+-.*)?$/);
+            return match?.[1]?.trim();
+          };
+          const start = lines.findIndex((line) => versionFromHeading(line) === version);
+          if (start < 0) {
+            console.error(`CHANGELOG.md has no section for ${version}`);
+            process.exit(1);
+          }
+          const end = lines.findIndex((line, i) => i > start && /^##\s/.test(line));
+          const notes = lines.slice(start + 1, end < 0 ? undefined : end).join("\n").trim();
+          if (!notes) {
+            console.error(`CHANGELOG.md section ${version} is empty`);
+            process.exit(1);
+          }
+          fs.writeFileSync(output, `${notes}\n`);
+          NODE
+          echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+
       - id: meta
         uses: docker/metadata-action@v5
         with:
@@ -37,6 +76,8 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            NAGADB_VERSION=${{ steps.release_version.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -67,5 +108,5 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${PUBLIC_REPO}" \
             --title "NagaDB ${GITHUB_REF_NAME}" \
-            --generate-notes \
+            --notes-file "${{ steps.release_version.outputs.notes_file }}" \
             release/docker-compose.yaml
