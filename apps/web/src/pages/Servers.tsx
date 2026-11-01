@@ -205,17 +205,84 @@ export function fmtUptime(seconds: number) {
 
 export function parseConnString(s: string) {
   try {
-    const u = new URL(s.trim());
+    const trimmed = s.trim();
+    if (/^mongodb\+srv:\/\//i.test(trimmed)) {
+      const u = new URL(trimmed);
+      if (!u.hostname || u.port) return null;
+      const tls = u.searchParams.get("tls") ?? u.searchParams.get("ssl");
+      return {
+        host: u.hostname,
+        port: 27017,
+        adminUser: decodeURIComponent(u.username),
+        adminPassword: decodeURIComponent(u.password),
+        ssl: tls === "false" || tls === "disable" ? "disable" : "require",
+        mongoOptions: {
+          srv: true,
+          ...(u.searchParams.get("authSource") ? { authSource: u.searchParams.get("authSource")! } : {}),
+          ...(u.searchParams.get("replicaSet") ? { replicaSet: u.searchParams.get("replicaSet")! } : {}),
+        },
+      };
+    }
+    if (/^mongodb:\/\//i.test(trimmed)) {
+      const uri = trimmed.slice(trimmed.indexOf("//") + 2);
+      const queryAt = uri.indexOf("?");
+      const query = queryAt >= 0 ? uri.slice(queryAt + 1) : "";
+      const authorityAndPath = queryAt >= 0 ? uri.slice(0, queryAt) : uri;
+      const authority = authorityAndPath.split("/", 1)[0];
+      const credentialAt = authority.lastIndexOf("@");
+      const credentials = credentialAt >= 0 ? authority.slice(0, credentialAt) : "";
+      const seedList = credentialAt >= 0 ? authority.slice(credentialAt + 1) : authority;
+      const credentialSeparator = credentials.indexOf(":");
+      if (!seedList || (credentialAt >= 0 && credentialSeparator < 0)) return null;
+      const seeds = seedList.split(",").map((seed) => {
+        const value = seed.trim();
+        const match = value.match(/^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/);
+        if (!match) throw new Error("invalid seed host");
+        const hostname = match[1].startsWith("[") ? match[1].slice(1, -1) : match[1];
+        const port = Number(match[2] ?? 27017);
+        if (!hostname || port < 1 || port > 65535) throw new Error("invalid seed host");
+        return { hostname, port, address: `${match[1]}:${port}` };
+      });
+      if (seeds.length > 16) return null;
+      const params = new URLSearchParams(query);
+      const tls = params.get("tls") ?? params.get("ssl");
+      return {
+        host: seeds[0].hostname,
+        port: seeds[0].port,
+        adminUser: credentialAt >= 0 ? decodeURIComponent(credentials.slice(0, credentialSeparator)) : "",
+        adminPassword: credentialAt >= 0 ? decodeURIComponent(credentials.slice(credentialSeparator + 1)) : "",
+        ssl: tls === "true" || tls === "require" ? "require" : "disable",
+        mongoOptions: {
+          hosts: seeds.map((seed) => seed.address),
+          ...(params.get("authSource") ? { authSource: params.get("authSource")! } : {}),
+          ...(params.get("replicaSet") ? { replicaSet: params.get("replicaSet")! } : {}),
+        },
+      };
+    }
+
+    const u = new URL(trimmed);
     const isPg = u.protocol.startsWith("postgres");
     const isMy = u.protocol.startsWith("mysql");
-    if (!isPg && !isMy) return null;
+    const isMongo = u.protocol === "mongodb:";
+    const isRedis = u.protocol === "redis:" || u.protocol === "rediss:";
+    if (!isPg && !isMy && !isMongo && !isRedis) return null;
     const sslmode = u.searchParams.get("sslmode") ?? u.searchParams.get("ssl");
+    const tls = u.searchParams.get("tls");
     return {
       host: u.hostname,
-      port: Number(u.port || (isPg ? 5432 : 3306)),
+      port: Number(u.port || (isPg ? 5432 : isMongo ? 27017 : isRedis ? 6379 : 3306)),
       adminUser: decodeURIComponent(u.username),
       adminPassword: decodeURIComponent(u.password),
-      ssl: sslmode === "disable" ? "disable" : sslmode === "verify-full" || sslmode === "verify-ca" ? "verify-full" : "require",
+      mongoOptions: undefined,
+      ssl: isMongo
+        ? tls === "true" || tls === "require" ? "require" : "disable"
+        : sslmode === "disable"
+          ? "disable"
+        : isRedis
+          ? u.protocol === "rediss:" ? "require" : "disable"
+        : sslmode === "verify-full" || sslmode === "verify-ca"
+            ? "verify-full"
+            : "require",
     };
   } catch {
     return null;
@@ -223,11 +290,11 @@ export function parseConnString(s: string) {
 }
 
 export const ENGINE_CHOICES = [
-  { id: "postgres", label: "PostgreSQL", desc: "pg 12+ supported", scheme: "postgres", port: 5432, soon: false, icon: siPostgresql },
-  { id: "mysql", label: "MySQL", desc: "8.0+ and forks", scheme: "mysql", port: 3306, soon: false, icon: siMysql },
-  { id: "mariadb", label: "MariaDB", desc: "MySQL-compatible", scheme: "mysql", port: 3306, soon: false, icon: siMariadb },
-  { id: "mongodb", label: "MongoDB", desc: "replica sets + sharding", scheme: "mongodb", port: 27017, soon: true, icon: siMongodb },
-  { id: "redis", label: "Redis", desc: "ACL users + keyspaces", scheme: "redis", port: 6379, soon: true, icon: siRedis },
+  { id: "postgres", label: "PostgreSQL", desc: "pg 12+ supported", scheme: "postgres", port: 5432, soon: false, beta: false, icon: siPostgresql },
+  { id: "mysql", label: "MySQL", desc: "8.0+ and forks", scheme: "mysql", port: 3306, soon: false, beta: false, icon: siMysql },
+  { id: "mariadb", label: "MariaDB", desc: "MySQL-compatible", scheme: "mysql", port: 3306, soon: false, beta: false, icon: siMariadb },
+  { id: "mongodb", label: "MongoDB", desc: "collections + documents", scheme: "mongodb", port: 27017, soon: false, beta: true, icon: siMongodb },
+  { id: "redis", label: "Redis", desc: "keys, value types + TTL", scheme: "redis", port: 6379, soon: false, beta: true, icon: siRedis },
 ];
 
 export function EngineIcon({ icon, className }: { icon: { path: string; hex: string }; className?: string }) {

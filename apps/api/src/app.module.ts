@@ -17,6 +17,7 @@ import { UsersController } from "./modules/users/users.controller.js";
 import { TeamsController } from "./modules/users/teams.controller.js";
 import { OrgsController } from "./modules/orgs/orgs.controller.js";
 import { AdminController } from "./modules/admin/admin.controller.js";
+import { OrgMemberInvitesController } from "./modules/admin/org-member-invites.controller.js";
 import { NotificationsService } from "./modules/notifications/notifications.service.js";
 import { NotificationsController } from "./modules/notifications/notifications.controller.js";
 import { JobsService } from "./modules/jobs/jobs.service.js";
@@ -37,6 +38,7 @@ import { ErrorFilter } from "./common/error.filter.js";
     UsersController,
     TeamsController,
     AdminController,
+    OrgMemberInvitesController,
     NotificationsController,
     HostsController,
     BillingController,

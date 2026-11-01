@@ -27,6 +27,7 @@ import {
   ChevronsUpDown,
   ChevronRight,
   Plus,
+  Copy,
   Check,
   CheckCheck,
   Search,
@@ -129,6 +130,33 @@ const DB_NAV = [
   { tab: "settings", label: "Settings", icon: Settings },
 ] as const;
 
+const MONGO_SERVER_NAV = [
+  { tab: "overview", label: "Overview", icon: Server },
+  { tab: "all", label: "Databases", icon: Database },
+  { tab: "settings", label: "Settings", icon: Settings },
+] as const;
+
+const REDIS_SERVER_NAV = [
+  { tab: "overview", label: "Overview", icon: Server },
+  { tab: "all", label: "Databases", icon: Database },
+  { tab: "keys", label: "Key browser", icon: KeyRound },
+  { tab: "settings", label: "Settings", icon: Settings },
+] as const;
+
+const REDIS_DB_NAV = [
+  { tab: "overview", label: "Overview", icon: Database },
+  { tab: "keys", label: "Keys & values", icon: KeyRound },
+  { tab: "cli", label: "Command console", icon: Terminal },
+] as const;
+
+const MONGO_DB_NAV = [
+  { tab: "overview", label: "Overview", icon: Database },
+  { tab: "documents", label: "Documents", icon: BookOpen },
+  { tab: "indexes", label: "Indexes", icon: ListChecks },
+  { tab: "branches", label: "Branches", icon: GitBranch },
+  { tab: "roles", label: "Roles", icon: UserCog },
+] as const;
+
 export function Layout() {
   const { location } = useRouterState();
   const serverMatch = location.pathname.match(/^\/dashboard\/servers\/([^/]+)/);
@@ -136,6 +164,7 @@ export function Layout() {
   const serverId = serverMatch?.[1];
   const databaseKey = databaseMatch?.[1];
   const tab = (location.search as any)?.tab;
+  const collectionName = (location.search as any)?.collection as string | undefined;
 
   useEffect(() => {
     if ("Notification" in window && Notification.permission === "default")
@@ -154,6 +183,8 @@ export function Layout() {
     queryFn: () => get(`/v1/databases/${databaseKey}`),
     enabled: !!databaseKey,
   });
+  const serverNav = server?.engine === "mongodb" ? MONGO_SERVER_NAV : server?.engine === "redis" ? REDIS_SERVER_NAV : SERVER_NAV;
+  const databaseNav = database?.engine === "mongodb" ? MONGO_DB_NAV : database?.engine === "redis" ? REDIS_DB_NAV : DB_NAV;
   const [connOpen, setConnOpen] = useState(false);
   const [connDbKey, setConnDbKey] = useState<string>();
   const [connUser, setConnUser] = useState<string>();
@@ -166,19 +197,24 @@ export function Layout() {
   const { data: connDbUsers } = useQuery({
     queryKey: ["dbusers", connDbKey ?? database?.key],
     queryFn: () => get(`/v1/databases/${connDbKey ?? database?.key}/users`),
-    enabled: connOpen && !!(connDbKey ?? database?.key),
+    enabled: connOpen && !!(connDbKey ?? database?.key) && database?.engine !== "redis",
   });
   const { data: allDbs } = useQuery({
     queryKey: ["databases", "all"],
     queryFn: () => get("/v1/databases?branches=1"),
-    enabled: connOpen,
+    enabled: connOpen && database?.engine !== "redis",
+  });
+  const { data: databases } = useQuery({ queryKey: ["databases"], queryFn: () => get("/v1/databases") });
+  const { data: switcherDatabases } = useQuery({
+    queryKey: ["databases", "switcher"],
+    queryFn: () => get("/v1/databases?branches=1"),
+    enabled: !!databaseKey,
   });
   const { data: branches } = useQuery({
     queryKey: ["branches", databaseKey],
     queryFn: () => get(`/v1/databases/${databaseKey}/branches`),
-    enabled: !!databaseKey,
+    enabled: !!databaseKey && !!database && database.engine !== "redis",
   });
-  const { data: databases } = useQuery({ queryKey: ["databases"], queryFn: () => get("/v1/databases") });
   const { data: imports } = useQuery({ queryKey: ["imports"], queryFn: () => get("/v1/imports") });
   const { data: metrics } = useQuery({
     queryKey: ["metrics"],
@@ -219,18 +255,19 @@ export function Layout() {
 
   const crumbs: { label: string; to?: string }[] = [];
   if (serverId) {
-    const tabLabel = SERVER_NAV.find((n) => n.tab === (tab ?? "overview"))?.label;
+    const tabLabel = serverNav.find((n) => n.tab === (tab ?? "overview"))?.label;
     crumbs.push(
       { label: "Servers", to: "/dashboard/servers" },
       { label: server?.name ?? "…" },
       ...(tabLabel && tabLabel !== "Overview" ? [{ label: tabLabel }] : []),
     );
   } else if (databaseKey) {
-    const tabLabel = DB_NAV.find((n) => n.tab === (tab ?? "overview"))?.label;
+    const tabLabel = databaseNav.find((n) => n.tab === (tab ?? "overview"))?.label;
     crumbs.push(
       { label: "Databases", to: "/dashboard/databases" },
       { label: database?.key ?? "…" },
       ...(tabLabel && tabLabel !== "Overview" ? [{ label: tabLabel }] : []),
+      ...(database?.engine === "mongodb" && (tab === "documents" || tab === "indexes") && collectionName ? [{ label: collectionName }] : []),
     );
   } else {
     const n = NAV_GROUPS.flatMap((g) => [...g.items] as { to: string; label: string }[]).find((n) =>
@@ -258,19 +295,8 @@ export function Layout() {
             >
               <ArrowLeft className="h-4 w-4" /> Databases
             </Link>
-            <div className="px-2.5 pb-2 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="relative flex h-4 w-4 shrink-0 self-center">
-                  <EngineLogo engine={database?.engine ?? "postgres"} />
-                  <span className="absolute -bottom-0.5 -right-0.5 flex [&_.status-dot]:h-2 [&_.status-dot]:w-2 [&_.status-dot]:ring-1 [&_.status-dot]:ring-panel">
-                    <StatusDot
-                      status={database?.status === "active" ? "ok" : database?.status === "failed" ? "bad" : "unknown"}
-                      live={database?.status === "active"}
-                    />
-                  </span>
-                </span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[13px] font-semibold">{database?.key ?? "…"}</span>
-              </div>
+            <div className="pb-2 pt-1">
+              <DatabasePicker database={database} databases={switcherDatabases ?? []} currentKey={databaseKey} tab={tab ?? "overview"} />
               {database && (
                 <div className="-mx-2.5 mt-2.5 border-y border-line px-2.5 py-2">
                   <Button
@@ -291,9 +317,20 @@ export function Layout() {
                       setConnUser(undefined);
                       setConnUserId(undefined);
                     }}
-                    title="Connect"
+                    title={database.engine === "redis" ? "Connect to Redis" : database.engine === "mongodb" ? "Connect to MongoDB" : "Connect"}
                   >
-                    <div className="w-full min-w-0 overflow-hidden">
+                    {database.engine === "redis" ? (
+                      <RedisConnectPanel database={database} />
+                    ) : database.engine === "mongodb" ? (
+                      <MongoConnectPanel
+                        key={connDbKey ?? database.key}
+                        open={connOpen}
+                        database={connDb ?? database}
+                        users={(connDbUsers ?? []) as any[]}
+                        canReadSecrets={scopeAllows(me?.caller?.scopes ?? [], "secrets:read", { serverId: database.serverId, dbKey: connDbKey ?? database.key })}
+                        canWrite={scopeAllows(me?.caller?.scopes ?? [], "databases:write", { serverId: database.serverId, dbKey: connDbKey ?? database.key }) && !database.readOnly}
+                      />
+                    ) : <div className="w-full min-w-0 overflow-hidden">
                       {(() => {
                         const target = connDb ?? database;
                         const serverDbs = (allDbs ?? []).filter(
@@ -374,11 +411,11 @@ export function Layout() {
                           </div>
                         );
                       })()}
-                    </div>
+                    </div>}
                   </Modal>
               )}
             </div>
-            {DB_NAV.filter((n) => n.tab === "overview" || n.tab === "branches").map((n) => {
+            {databaseNav.filter((n) => n.tab === "overview" || n.tab === "branches").map((n) => {
               const active = (tab ?? "overview") === n.tab;
               return (
                 <Link
@@ -401,15 +438,20 @@ export function Layout() {
 
             <div className="my-3 border-t border-border" />
 
-            <DbPicker database={database} branches={branches ?? []} currentKey={databaseKey} tab={tab ?? "overview"} />
-            {DB_NAV.filter((n) => n.tab !== "overview" && n.tab !== "branches").map((n) => {
+            {database?.engine !== "redis" && (
+              <DbPicker database={database} branches={branches ?? []} currentKey={databaseKey} tab={tab ?? "overview"} />
+            )}
+            {databaseNav.filter((n) => n.tab !== "overview" && n.tab !== "branches").map((n) => {
               const active = (tab ?? "overview") === n.tab;
               return (
                 <Link
                   key={n.tab}
                   to="/dashboard/databases/$key"
                   params={{ key: databaseKey }}
-                  search={{ tab: n.tab }}
+                  search={{
+                    tab: n.tab,
+                    ...(database?.engine === "mongodb" && (n.tab === "documents" || n.tab === "indexes") && collectionName ? { collection: collectionName } : {}),
+                  }}
                   className={clsx(
                     "group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-all duration-150",
                     active ? "bg-surface2 font-medium text-text" : "text-muted hover:text-text",
@@ -450,7 +492,7 @@ export function Layout() {
               </div>
             </div>
             <div className="px-2.5 pb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">Server</div>
-            {SERVER_NAV.map((n) => {
+            {serverNav.map((n) => {
               const active = (tab ?? "overview") === n.tab;
               return (
                 <Link
@@ -949,6 +991,240 @@ function UserMenu({ email, role, onLogout }: { email?: string; role?: string; on
   );
 }
 
+function RedisConnectPanel({ database }: { database: { host?: string; port?: number; database: string; ssl?: string } }) {
+  const [copied, setCopied] = useState(false);
+  const tls = database.ssl !== "disable";
+  const command = [
+    "redis-cli",
+    `-h ${JSON.stringify(database.host ?? "<host>")}`,
+    `-p ${database.port ?? 6379}`,
+    `-n ${database.database}`,
+    "--askpass",
+    ...(tls ? ["--tls"] : []),
+  ].join(" ");
+
+  return (
+    <div className="w-full min-w-0 space-y-4">
+      <div className="rounded-md border border-warn/25 bg-warn/5 p-3 text-[12px] leading-5 text-muted">
+        Redis logical databases do not have separate users or passwords. Authenticate with the credentials configured on the Redis server; those credentials may access other logical DBs too.
+      </div>
+      <div className="overflow-hidden rounded-md border border-line">
+        {[
+          ["endpoint", `${database.host ?? "—"}:${database.port ?? 6379}`],
+          ["logical database", `DB ${database.database}`],
+          ["TLS", tls ? `enabled · ${database.ssl}` : "disabled"],
+          ["credentials", "use the registered server credentials"],
+        ].map(([label, value], index) => (
+          <div key={label} className={`flex items-center justify-between gap-4 px-3 py-2 font-mono text-[11px] ${index ? "border-t border-line/60" : ""}`}>
+            <span className="shrink-0 text-faint">{label}</span>
+            <span className="min-w-0 truncate text-right text-muted" title={value}>{value}</span>
+          </div>
+        ))}
+      </div>
+      <div>
+        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">redis-cli</div>
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden rounded-md border border-line bg-surface2 px-3 py-2">
+          <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-muted">{command}</code>
+          <button
+            type="button"
+            onClick={async () => {
+              await navigator.clipboard.writeText(command);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }}
+            className="shrink-0 text-muted transition-colors hover:text-accent"
+            aria-label="Copy redis-cli command"
+            title="Copy command"
+          >
+            {copied ? <span className="text-[10px] text-accent">copied</span> : <Copy className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+        <p className="mt-1.5 text-[11px] text-faint">If your Redis ACL requires a named user, add <code className="font-mono">--user &lt;username&gt;</code>.</p>
+      </div>
+    </div>
+  );
+}
+
+function MongoConnectPanel({
+  open,
+  database,
+  users,
+  canReadSecrets,
+  canWrite,
+}: {
+  open: boolean;
+  database: any;
+  users: any[];
+  canReadSecrets: boolean;
+  canWrite: boolean;
+}) {
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [credentials, setCredentials] = useState<any>();
+  const [showUri, setShowUri] = useState(false);
+  const didAutoReveal = useRef(false);
+  const selectedUser = users.find((user) => user.id === selectedUserId);
+  const reveal = useMutation({
+    mutationFn: (userId: string | null) => {
+      if (userId) return post(`/v1/databases/${encodeURIComponent(database.key)}/users/${userId}/reveal`);
+      return database.user
+        ? post(`/v1/databases/${encodeURIComponent(database.key)}/reveal`)
+        : post(`/v1/databases/${encodeURIComponent(database.key)}/rotate`);
+    },
+    onSuccess: (result) => {
+      setCredentials(result);
+      setShowUri(true);
+    },
+  });
+  useEffect(() => {
+    if (!open) {
+      didAutoReveal.current = false;
+      return;
+    }
+    if (didAutoReveal.current) return;
+    didAutoReveal.current = true;
+    if (!canReadSecrets) return;
+    setShowUri(true);
+    if (credentials) return;
+    if (selectedUserId) reveal.mutate(selectedUserId);
+    else if (database.user || canWrite) reveal.mutate(null);
+  }, [open]);
+  const host = database.host?.includes(":") && !database.host.startsWith("[")
+    ? `[${database.host}]:${database.port}`
+    : `${database.host}:${database.port}`;
+  const hosts = database.mongoOptions?.hosts?.length ? database.mongoOptions.hosts.join(",") : host;
+  const ssl = credentials?.ssl ?? database.ssl;
+  const params = new URLSearchParams({ authSource: credentials?.authSource ?? database.database });
+  if (ssl && ssl !== "disable") {
+    params.set("tls", "true");
+    if (ssl === "require") params.set("tlsAllowInvalidCertificates", "true");
+  }
+  const mongoOptions = credentials?.mongoOptions ?? database.mongoOptions;
+  if (mongoOptions?.replicaSet) params.set("replicaSet", mongoOptions.replicaSet);
+  const uri = credentials
+    ? `${mongoOptions?.srv ? "mongodb+srv" : "mongodb"}://${encodeURIComponent(credentials.user)}:${encodeURIComponent(credentials.password)}@${mongoOptions?.srv ? database.host : mongoOptions?.hosts?.length ? mongoOptions.hosts.join(",") : host}/${encodeURIComponent(credentials.database ?? database.database)}?${params}`
+    : undefined;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-[12px] leading-5 text-muted">Choose a database user to reveal its scoped MongoDB URI. Selecting an additional user reveals that account’s URI immediately.</p>
+      <Field label="Database user">
+        <select
+          value={selectedUserId}
+          disabled={!canReadSecrets || reveal.isPending}
+          onChange={(event) => {
+            const userId = event.target.value;
+            setSelectedUserId(userId);
+            setCredentials(undefined);
+            setShowUri(false);
+            reveal.mutate(userId || null);
+          }}
+          className="h-9 w-full rounded-md border border-line bg-surface2 px-2.5 text-[12px] text-text outline-none focus:border-accent/50"
+        >
+          <option value="" disabled={!database.user && !canWrite}>{database.user ? `${database.user} · owner` : "Set up managed owner user"}</option>
+          {users.map((user) => <option key={user.id} value={user.id}>{user.name} · {user.level}</option>)}
+        </select>
+      </Field>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-line bg-surface2 px-3 py-2.5">
+        <div className="min-w-0 text-[11px]">
+          <div className="font-mono text-text">{selectedUser?.name ?? database.user ?? "managed owner"}</div>
+          <div className="mt-0.5 text-faint">{selectedUser ? `${selectedUser.level} access` : `authSource: ${database.database}`}</div>
+        </div>
+        <Button
+          variant="outline"
+          disabled={reveal.isPending || (selectedUser ? !canReadSecrets : !canReadSecrets || (!database.user && !canWrite))}
+          onClick={() => credentials ? setShowUri((visible) => !visible) : reveal.mutate(selectedUser?.id ?? null)}
+          title={!canReadSecrets ? "Requires secrets:read" : !database.user && !selectedUser && !canWrite ? "Setting up the managed user requires databases:write" : undefined}
+        >
+          {reveal.isPending ? "Loading…" : credentials && showUri ? "Hide URI" : credentials ? "Show URI" : database.user || selectedUser ? "Retry reveal" : "Set up & show URI"}
+        </Button>
+      </div>
+      {reveal.isError && <div className="rounded-md border border-danger/20 bg-danger/5 px-3 py-2 text-[11px] text-danger">{(reveal.error as Error).message}</div>}
+      {uri && showUri && (
+        <div>
+          <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">MongoDB connection string</div>
+          <div className="flex min-w-0 items-start gap-2 rounded-md border border-line bg-[#090b0c] p-3">
+            <code className="min-w-0 flex-1 break-all font-mono text-[10px] leading-5 text-muted">{uri}</code>
+            <button type="button" className="shrink-0 text-muted hover:text-accent" onClick={() => void navigator.clipboard.writeText(uri)} title="Copy MongoDB URI" aria-label="Copy MongoDB URI">
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2 rounded-md border border-line px-3 py-2 font-mono text-[10px]">
+            {[["host", credentials.host ?? database.host], ["port", String(credentials.port ?? database.port)], ["database", credentials.database ?? database.database], ["auth source", credentials.authSource ?? database.database]].map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-2"><span className="text-faint">{label}</span><span className="truncate text-muted">{value}</span></div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DatabasePicker({
+  database,
+  databases,
+  currentKey,
+  tab,
+}: {
+  database?: { key: string; serverId?: string; status: string; engine?: string; database?: string; serverName?: string; parentId?: string | null };
+  databases: { key: string; serverId?: string; status: string; engine?: string; database?: string; serverName?: string; parentId?: string | null }[];
+  currentKey: string;
+  tab: string;
+}) {
+  const items = databases
+    .filter((item) => item.status === "active" && !item.parentId && item.serverId === database?.serverId)
+    .sort((a, b) => (a.serverName ?? "").localeCompare(b.serverName ?? "") || a.key.localeCompare(b.key));
+  if (database && !database.parentId && !items.some((item) => item.key === currentKey) && database.status === "active") items.unshift(database);
+  const current = items.find((item) => item.key === currentKey) ?? database;
+  return (
+    <div className="px-2.5 pb-2">
+      <DropdownMenu>
+        <DropdownMenuTrigger className="group flex w-full items-center gap-2 rounded-lg border border-line bg-surface2 px-2.5 py-2 text-left transition-colors hover:border-accent/40 data-popup-open:border-accent/40">
+          <EngineLogo engine={current?.engine ?? database?.engine ?? "postgres"} className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[9px] font-medium uppercase tracking-[0.12em] text-faint">Database</span>
+            <span className="block truncate font-mono text-[12px] font-medium text-text">{current?.key ?? "…"}</span>
+          </span>
+          <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-faint" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="right" align="start" sideOffset={6} className="max-h-[min(70vh,520px)] w-64 overflow-y-auto">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Switch database</DropdownMenuLabel>
+            {items.map((item) => (
+              <DropdownMenuItem
+                key={item.key}
+                disabled={item.key === currentKey}
+                className="gap-2"
+                render={<Link to="/dashboard/databases/$key" params={{ key: item.key }} search={{ tab: item.engine === current?.engine ? tab : "overview" }} />}
+              >
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                  {item.key === currentKey ? <Check className="h-3.5 w-3.5 text-accent" /> : <EngineLogo engine={item.engine ?? "postgres"} className="h-3.5 w-3.5" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono text-[11px]">{item.key}</span>
+                  <span className="mt-0.5 block truncate text-[9px] text-faint">{item.serverName ?? item.engine ?? "database"}{item.parentId ? " · branch" : ""}</span>
+                </span>
+              </DropdownMenuItem>
+            ))}
+            {!items.length && <div className="px-2.5 py-3 text-[11px] text-muted">No accessible databases.</div>}
+          </DropdownMenuGroup>
+          {database?.serverId && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                className="gap-2 text-accent"
+                render={<Link to="/dashboard/servers/$id" params={{ id: database.serverId }} search={{ tab: "all" }} />}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New Database</span>
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
 function DbPicker({
   database,
   branches,
@@ -961,12 +1237,11 @@ function DbPicker({
   tab: string;
 }) {
   const rootKey = database?.rootKey ?? database?.key ?? currentKey;
-  const live = branches.filter((b) => b.status !== "deprovisioned");
   const items: { key: string; main: boolean; depth: number }[] = [{ key: rootKey, main: true, depth: 0 }];
-  const walk = (pk: string, depth: number) => {
-    for (const b of branches.filter((x) => x.parentKey === pk)) {
-      if (b.status !== "deprovisioned") items.push({ key: b.key, main: false, depth });
-      walk(b.key, depth + 1);
+  const walk = (parentKey: string, depth: number) => {
+    for (const branch of branches.filter((item) => item.parentKey === parentKey)) {
+      if (branch.status !== "deprovisioned") items.push({ key: branch.key, main: false, depth });
+      walk(branch.key, depth + 1);
     }
   };
   walk(rootKey, 1);
@@ -981,22 +1256,18 @@ function DbPicker({
         <DropdownMenuContent side="right" align="start" sideOffset={6} className="w-56">
           <DropdownMenuGroup>
             <DropdownMenuLabel>Branch</DropdownMenuLabel>
-            {items.map((b) => (
+            {items.map((branch) => (
               <DropdownMenuItem
-                key={b.key}
-                disabled={b.key === currentKey}
+                key={branch.key}
+                disabled={branch.key === currentKey}
                 className="gap-2"
-                render={<Link to="/dashboard/databases/$key" params={{ key: b.key }} search={{ tab }} />}
+                render={<Link to="/dashboard/databases/$key" params={{ key: branch.key }} search={{ tab }} />}
               >
-                <span className="w-3.5 shrink-0" style={{ marginLeft: b.depth * 12 }}>
-                  {b.key === currentKey ? (
-                    <Check className="h-3.5 w-3.5 text-accent" />
-                  ) : (
-                    !b.main && <GitBranch className="h-3 w-3 text-faint" />
-                  )}
+                <span className="w-3.5 shrink-0" style={{ marginLeft: branch.depth * 12 }}>
+                  {branch.key === currentKey ? <Check className="h-3.5 w-3.5 text-accent" /> : !branch.main && <GitBranch className="h-3 w-3 text-faint" />}
                 </span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{b.key}</span>
-                {b.main && <span className="text-[10px] uppercase tracking-wide text-faint">main</span>}
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{branch.key}</span>
+                {branch.main && <span className="text-[10px] uppercase tracking-wide text-faint">main</span>}
               </DropdownMenuItem>
             ))}
           </DropdownMenuGroup>

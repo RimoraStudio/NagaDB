@@ -307,9 +307,10 @@ export async function listDatabases(conn: ServerConn) {
   return withAdmin(conn, async (c) => {
     const r = await q(
       c,
-      `SELECT s.SCHEMA_NAME name, s.DEFAULT_CHARACTER_SET_NAME encoding, s.DEFAULT_COLLATION_NAME collate,
-              coalesce(t.size, 0) size, coalesce(t.tables, 0) tables,
-              coalesce(p.conns, 0) conns
+      `SELECT s.SCHEMA_NAME AS name, s.DEFAULT_CHARACTER_SET_NAME AS encoding,
+              s.DEFAULT_COLLATION_NAME AS \`collate\`,
+              coalesce(t.size, 0) AS size, coalesce(t.tables, 0) AS tables,
+              coalesce(p.conns, 0) AS conns
        FROM information_schema.SCHEMATA s
        LEFT JOIN (
          SELECT TABLE_SCHEMA, sum(DATA_LENGTH + INDEX_LENGTH) size, count(*) tables

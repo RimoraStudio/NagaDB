@@ -4,6 +4,7 @@ import { and, asc, eq, gte, lt, ne, not, isNull } from "drizzle-orm";
 import { db, schema } from "../../registry/db.js";
 import { decrypt } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
+import { mongoOptionsFrom } from "../../engine/connection-options.js";
 import { type Plan } from "@nagadb/shared";
 import { planLimits } from "../plans/plan.service.js";
 
@@ -42,6 +43,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
           adminUser: s.adminUser,
           adminPassword: decrypt(s.adminPasswordEnc),
           ssl: s.ssl,
+          mongoOptions: mongoOptionsFrom(s.engineOptions),
         });
         await db.insert(schema.serverMetrics).values({
           id: randomUUID(),
@@ -62,6 +64,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
               adminUser: s.adminUser,
               adminPassword: decrypt(s.adminPasswordEnc),
               ssl: s.ssl,
+              mongoOptions: mongoOptionsFrom(s.engineOptions),
             };
             const dbs = await engineFor(s.engine).dbStats(conn);
             if (dbs.length) {

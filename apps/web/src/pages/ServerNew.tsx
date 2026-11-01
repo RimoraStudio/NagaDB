@@ -79,6 +79,7 @@ export function NewServerPage() {
               adminUser: parsed?.adminUser ?? f.get("adminUser"),
               adminPassword: parsed?.adminPassword ?? f.get("adminPassword"),
               ssl: parsed?.ssl ?? f.get("ssl"),
+              mongoOptions: parsed?.mongoOptions,
               isDefault: f.get("isDefault") === "on",
               provider: f.get("provider") || undefined,
               region: f.get("region") || undefined,
@@ -111,6 +112,14 @@ export function NewServerPage() {
                     <EngineIcon icon={e.icon} className={`h-4 w-4 shrink-0 ${e.soon ? "opacity-40 grayscale" : ""}`} />
                     <div className={`text-[13px] font-medium ${engineId === e.id ? "text-accent" : "text-text"}`}>
                       {e.label}
+                      {e.beta && (
+                        <span
+                          className="ml-1.5 inline-flex rounded border border-warn/25 bg-warn/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold uppercase tracking-wider text-warn"
+                          title="Beta engine support"
+                        >
+                          beta
+                        </span>
+                      )}
                       {e.soon && (
                         <span className="ml-1.5 rounded bg-surface2 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-faint">
                           soon
@@ -156,14 +165,14 @@ export function NewServerPage() {
             </div>
             <div className="grid grid-cols-2 gap-2" key={`creds-${JSON.stringify(parsed)}`}>
               <Field label="Admin user">
-                <Input name="adminUser" required={step === 1} placeholder="postgres" defaultValue={parsed?.adminUser} />
+                  <Input name="adminUser" required={step === 1 && engineId !== "redis"} placeholder={engineId === "redis" ? "default (optional)" : "postgres"} defaultValue={parsed?.adminUser} />
               </Field>
               <Field label="Admin password">
-                <Input name="adminPassword" type="password" required={step === 1} defaultValue={parsed?.adminPassword} />
+                  <Input name="adminPassword" type="password" required={step === 1 && engineId !== "redis"} defaultValue={parsed?.adminPassword} />
               </Field>
             </div>
             <Field label="SSL">
-              <Select name="ssl" defaultValue={parsed?.ssl ?? "require"} key={`ssl-${JSON.stringify(parsed)}`}>
+              <Select name="ssl" defaultValue={parsed?.ssl ?? (engineId === "mongodb" ? "disable" : "require")} key={`ssl-${engineId}-${JSON.stringify(parsed)}`}>
                 <option value="require">require</option>
                 <option value="verify-full">verify-full</option>
                 <option value="disable">disable</option>

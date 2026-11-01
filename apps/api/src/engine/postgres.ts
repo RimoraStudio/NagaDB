@@ -10,6 +10,12 @@ export interface ServerConn {
   adminUser: string;
   adminPassword: string;
   ssl: string;
+  mongoOptions?: {
+    hosts?: string[];
+    authSource?: string;
+    replicaSet?: string;
+    srv?: boolean;
+  };
 }
 
 function pgConfig(c: ServerConn, database = "postgres") {

@@ -10,7 +10,8 @@ Status of the NagaDB control plane. `[x]` shipped, `[ ]` pending.
 - [x] Per-resource scopes (`scope@server:<id>`, `scope@db:<key>`)
 - [x] Multi-org accounts + org switcher (≤5 orgs per email)
 - [x] Plans & limits (14-day Business trial)
-- [ ] Email invites / password reset flow
+- [x] Admin-created organization member invite links (one use, expiry, revoke; no email delivery)
+- [ ] Email delivery / password reset flow
 - [ ] Local payment billing (khmer local provider, replaces Stripe)
 
 ## Servers
@@ -23,7 +24,7 @@ Status of the NagaDB control plane. `[x]` shipped, `[ ]` pending.
 - [x] Activity monitor (pg_stat_activity + terminate backend)
 - [x] Ops catalog (diagnostics, sessions, maintenance, schema ops)
 - [x] Roles + orphan detection
-- [x] Provision database from server header
+- [x] Provision/register database resource from server header (engine-native lifecycle)
 - [x] Read-only mode per server (enforced: SQL, ops, mutations, grants)
 - [x] Env tag per server (dev/staging/prod badges)
 - [x] Extension manager (browse pg_available_extensions, enable/disable)
@@ -120,7 +121,7 @@ Status of the NagaDB control plane. `[x]` shipped, `[ ]` pending.
 
 - [x] Engine dispatch (`engineFor`, capability flags in shared)
 - [x] MySQL/MariaDB adapter (full surface: dbs, users, grants, tables, SQL, ops)
-- [ ] MongoDB adapter
-- [ ] Redis/Valkey adapter
+- [x] MongoDB adapter (server health/inventory, adopted databases, native document CRUD, managed database provisioning with database-scoped users, full logical-copy branches; imports gated)
+- [x] Redis adapter (logical DB registration/adoption, key browser, string create/edit/rename, scoped command console; no flush or ACL management)
 - [ ] ClickHouse adapter
 - [x] Engine selector in server registration

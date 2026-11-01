@@ -1,7 +1,18 @@
 import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, Param, Patch, Post, Query, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { createReadStream } from "node:fs";
-import { ApiError, provisionDatabaseSchema, scopeAllows, type ScopeName } from "@nagadb/shared";
+import {
+  ApiError,
+  mongoCollectionQuerySchema,
+  mongoCreateCollectionSchema,
+  mongoCreateIndexSchema,
+  mongoDropIndexQuerySchema,
+  mongoRenameCollectionSchema,
+  provisionDatabaseSchema,
+  redisCommandPolicy,
+  scopeAllows,
+  type ScopeName,
+} from "@nagadb/shared";
 import { DatabasesService } from "./databases.service.js";
 import { JobsService } from "../jobs/jobs.service.js";
 import { PlanService } from "../plans/plan.service.js";
@@ -29,19 +40,290 @@ export class DatabasesController {
       input.key,
       input.serverId,
       req.caller!.kind === "user" ? req.caller!.id : undefined,
+      input.databaseIndex,
+      input.initialCollection,
     );
-    await this.audit.log(req.caller!.orgId, "database.provision", input.key, { status: r.statusCode }, actor(req));
+    await this.audit.log(req.caller!.orgId, "database.provision", input.key, {
+      status: r.statusCode,
+      ...(input.initialCollection ? { initialCollection: input.initialCollection } : {}),
+    }, actor(req));
     res.status(r.statusCode).json(r.body);
   }
 
   @Post("adopt")
   async adopt(@Req() req: Request, @Body() body: unknown) {
-    const b = (body ?? {}) as { serverId?: string; database?: string };
+    const b = (body ?? {}) as { serverId?: string; database?: string; key?: string };
     requireScope(req, "databases:write", { serverId: b.serverId });
     await this.plans.assertCan(req.caller!.orgId, "databases");
-    const r = await this.databases.adopt(req.caller!.orgId, String(b.serverId ?? ""), String(b.database ?? ""));
+    const r = await this.databases.adopt(req.caller!.orgId, String(b.serverId ?? ""), String(b.database ?? ""), b.key);
     await this.audit.log(req.caller!.orgId, "database.adopt", r.key, { serverId: b.serverId, database: b.database }, actor(req));
     return r;
+  }
+
+  @Get(":key/redis/keys")
+  async redisKeys(
+    @Req() req: Request,
+    @Param("key") key: string,
+    @Query("cursor") cursor = "0",
+    @Query("match") match = "*",
+    @Query("count") count = "50",
+  ) {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: target.serverId, dbKey: key });
+    return this.databases.redisKeys(req.caller!.orgId, key, cursor, match, Number(count));
+  }
+
+  @Get(":key/redis/info")
+  async redisSummary(@Req() req: Request, @Param("key") key: string) {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: target.serverId, dbKey: key });
+    return this.databases.redisSummary(req.caller!.orgId, key);
+  }
+
+  @Post(":key/redis/command")
+  async redisCommand(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    const input = (body ?? {}) as { args?: unknown; confirmed?: unknown };
+    if (!Array.isArray(input.args) || input.args.some((arg) => typeof arg !== "string"))
+      throw new ApiError(422, "VALIDATION_ERROR", "args must be an array of command argument strings");
+    const args = input.args as string[];
+    if (!args.length || args.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(args[0]) || args.some((arg) => arg.length > 4_096))
+      throw new ApiError(422, "VALIDATION_ERROR", "Redis command must have a valid name and contain at most 64 arguments of at most 4096 characters each");
+    const policy = redisCommandPolicy(args, Number(target.database));
+    requireScope(req, "databases:read", { serverId: target.serverId, dbKey: key });
+    if (policy.writes) requireScope(req, "databases:write", { serverId: target.serverId, dbKey: key });
+    if (policy.scope === "server-read") requireScope(req, "servers:read", { serverId: target.serverId });
+    if (policy.scope === "server-write") requireScope(req, "servers:write", { serverId: target.serverId });
+    if (policy.confirm && input.confirmed !== true)
+      throw new ApiError(422, "VALIDATION_ERROR", `confirmation is required to run ${policy.command}`);
+    const action = `redis.command.${policy.command.toLowerCase()}`;
+    try {
+      const result = await this.databases.redisCommand(req.caller!.orgId, key, args);
+      await this.audit.log(req.caller!.orgId, action, key, {
+        database: target.database,
+        writes: policy.writes,
+        scope: policy.scope,
+        outcome: "success",
+      }, actor(req));
+      return result;
+    } catch (error) {
+      await this.audit.log(req.caller!.orgId, action, key, {
+        database: target.database,
+        writes: policy.writes,
+        scope: policy.scope,
+        outcome: "failed",
+      }, actor(req));
+      throw error;
+    }
+  }
+
+  @Get(":key/redis/key")
+  async redisKey(@Req() req: Request, @Param("key") key: string, @Query("key") redisKey = "") {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: target.serverId, dbKey: key });
+    return this.databases.redisKey(req.caller!.orgId, key, redisKey);
+  }
+
+  @Patch(":key/redis/key")
+  async updateRedisString(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: target.serverId, dbKey: key });
+    const input = (body ?? {}) as { key?: unknown; value?: unknown };
+    if (typeof input.key !== "string" || typeof input.value !== "string")
+      throw new ApiError(422, "VALIDATION_ERROR", "key and string value are required");
+    const result = await this.databases.updateRedisString(req.caller!.orgId, key, input.key, input.value);
+    await this.audit.log(req.caller!.orgId, "redis.key.update", key, {
+      database: target.database,
+      type: "string",
+      outcome: "success",
+    }, actor(req));
+    return result;
+  }
+
+  @Post(":key/redis/key")
+  async createRedisString(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: target.serverId, dbKey: key });
+    const input = (body ?? {}) as { key?: unknown; value?: unknown };
+    if (typeof input.key !== "string" || typeof input.value !== "string")
+      throw new ApiError(422, "VALIDATION_ERROR", "key and string value are required");
+    const result = await this.databases.createRedisString(req.caller!.orgId, key, input.key, input.value);
+    await this.audit.log(req.caller!.orgId, "redis.key.create", key, {
+      database: target.database,
+      type: "string",
+      outcome: "success",
+    }, actor(req));
+    return result;
+  }
+
+  @Patch(":key/redis/key-name")
+  async renameRedisKey(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const target = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: target.serverId, dbKey: key });
+    const input = (body ?? {}) as { key?: unknown; nextKey?: unknown };
+    if (typeof input.key !== "string" || typeof input.nextKey !== "string")
+      throw new ApiError(422, "VALIDATION_ERROR", "current and new Redis key names are required");
+    const result = await this.databases.renameRedisKey(req.caller!.orgId, key, input.key, input.nextKey);
+    await this.audit.log(req.caller!.orgId, "redis.key.rename", key, {
+      database: target.database,
+      outcome: result.renamed ? "success" : "unchanged",
+    }, actor(req));
+    return result;
+  }
+
+  @Get(":key/mongo/collections")
+  async mongoCollections(@Req() req: Request, @Param("key") key: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    return this.databases.mongoCollections(req.caller!.orgId, key);
+  }
+
+  @Get(":key/mongo/stats")
+  async mongoDatabaseStats(@Req() req: Request, @Param("key") key: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    return this.databases.mongoDatabaseStats(req.caller!.orgId, key);
+  }
+
+  @Post(":key/mongo/collections")
+  async mongoCreateCollection(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const input = mongoCreateCollectionSchema.parse(body);
+    const result = await this.databases.mongoCreateCollection(req.caller!.orgId, key, input.name);
+    await this.audit.log(req.caller!.orgId, "mongo.collection.create", input.name, { database: t.database }, actor(req));
+    return result;
+  }
+
+  @Patch(":key/mongo/collections/:name")
+  async mongoRenameCollection(@Req() req: Request, @Param("key") key: string, @Param("name") name: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const source = mongoCollectionQuerySchema.parse({ collection: name }).collection;
+    const input = mongoRenameCollectionSchema.parse(body);
+    const result = await this.databases.mongoRenameCollection(req.caller!.orgId, key, source, input.name);
+    await this.audit.log(req.caller!.orgId, "mongo.collection.rename", source, { database: t.database, name: input.name }, actor(req));
+    return result;
+  }
+
+  @Delete(":key/mongo/collections/:name")
+  async mongoDropCollection(@Req() req: Request, @Param("key") key: string, @Param("name") name: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const collection = mongoCollectionQuerySchema.parse({ collection: name }).collection;
+    const result = await this.databases.mongoDropCollection(req.caller!.orgId, key, collection);
+    await this.audit.log(req.caller!.orgId, "mongo.collection.drop", collection, { database: t.database }, actor(req));
+    return result;
+  }
+
+  @Get(":key/mongo/collection-stats")
+  async mongoCollectionStats(@Req() req: Request, @Param("key") key: string, @Query("collection") collection?: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    const input = mongoCollectionQuerySchema.parse({ collection });
+    return this.databases.mongoCollectionStats(req.caller!.orgId, key, input.collection);
+  }
+
+  @Get(":key/mongo/indexes")
+  async mongoIndexes(@Req() req: Request, @Param("key") key: string, @Query("collection") collection?: string) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    const input = mongoCollectionQuerySchema.parse({ collection });
+    return this.databases.mongoIndexes(req.caller!.orgId, key, input.collection);
+  }
+
+  @Post(":key/mongo/indexes")
+  async mongoCreateIndex(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const input = mongoCreateIndexSchema.parse(body);
+    const result = await this.databases.mongoCreateIndex(req.caller!.orgId, key, input);
+    await this.audit.log(req.caller!.orgId, "mongo.index.create", result.name, {
+      database: t.database,
+      collection: input.collection,
+      keys: input.keys,
+      unique: input.unique,
+      sparse: input.sparse,
+    }, actor(req));
+    return result;
+  }
+
+  @Delete(":key/mongo/indexes")
+  async mongoDropIndex(
+    @Req() req: Request,
+    @Param("key") key: string,
+    @Query("collection") collection?: string,
+    @Query("name") name?: string,
+  ) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const input = mongoDropIndexQuerySchema.parse({ collection, name });
+    const result = await this.databases.mongoDropIndex(req.caller!.orgId, key, input.collection, input.name);
+    await this.audit.log(req.caller!.orgId, "mongo.index.drop", input.name, {
+      database: t.database,
+      collection: input.collection,
+    }, actor(req));
+    return result;
+  }
+
+  @Get(":key/mongo/documents")
+  async mongoDocuments(
+    @Req() req: Request,
+    @Param("key") key: string,
+    @Query("collection") collection?: string,
+    @Query("limit") limit?: string,
+    @Query("offset") offset?: string,
+    @Query("filter") filter?: string,
+  ) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:read", { serverId: t.serverId, dbKey: key });
+    return this.databases.mongoDocuments(req.caller!.orgId, key, collection ?? "", {
+      limit: limit === undefined ? undefined : Number(limit),
+      offset: offset === undefined ? undefined : Number(offset),
+      filter,
+    });
+  }
+
+  @Post(":key/mongo/documents")
+  async mongoInsertDocument(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const input = (body ?? {}) as { collection?: unknown; document?: unknown };
+    if (typeof input.collection !== "string" || typeof input.document !== "string")
+      throw new ApiError(422, "VALIDATION_ERROR", "collection and Extended JSON document are required");
+    const result = await this.databases.mongoInsertDocument(req.caller!.orgId, key, input.collection, input.document);
+    await this.audit.log(req.caller!.orgId, "mongo.document.insert", input.collection, { database: t.database }, actor(req));
+    return result;
+  }
+
+  @Patch(":key/mongo/documents")
+  async mongoReplaceDocument(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const input = (body ?? {}) as { collection?: unknown; id?: unknown; document?: unknown };
+    if (typeof input.collection !== "string" || typeof input.id !== "string" || typeof input.document !== "string")
+      throw new ApiError(422, "VALIDATION_ERROR", "collection, document id, and Extended JSON document are required");
+    const result = await this.databases.mongoReplaceDocument(
+      req.caller!.orgId,
+      key,
+      input.collection,
+      input.id,
+      input.document,
+    );
+    await this.audit.log(req.caller!.orgId, "mongo.document.update", input.collection, { database: t.database }, actor(req));
+    return result;
+  }
+
+  @Delete(":key/mongo/documents")
+  async mongoDeleteDocument(@Req() req: Request, @Param("key") key: string, @Body() body: unknown) {
+    const t = await this.databases.get(req.caller!.orgId, key);
+    requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
+    const input = (body ?? {}) as { collection?: unknown; id?: unknown };
+    if (typeof input.collection !== "string" || typeof input.id !== "string")
+      throw new ApiError(422, "VALIDATION_ERROR", "collection and document id are required");
+    const result = await this.databases.mongoDeleteDocument(req.caller!.orgId, key, input.collection, input.id);
+    await this.audit.log(req.caller!.orgId, "mongo.document.delete", input.collection, { database: t.database }, actor(req));
+    return result;
   }
 
   @Get()
@@ -170,7 +452,7 @@ export class DatabasesController {
     requireScope(req, "databases:write", { serverId: t.serverId, dbKey: key });
     requireScope(req, "secrets:read", { serverId: t.serverId, dbKey: key });
     const r = await this.databases.rotate(req.caller!.orgId, key);
-    await this.audit.log(req.caller!.orgId, "database.rotate", key, undefined, actor(req));
+    await this.audit.log(req.caller!.orgId, "created" in r && r.created ? "database.connection_user.setup" : "database.rotate", key, undefined, actor(req));
     return r;
   }
 

@@ -89,6 +89,7 @@ export const servers = sqliteTable("servers", {
   adminUser: text("admin_user").notNull(),
   adminPasswordEnc: text("admin_password_enc").notNull(),
   ssl: text("ssl").notNull().default("require"),
+  engineOptions: text("engine_options"), // non-secret engine-specific connection options (e.g. MongoDB seed list)
   isDefault: integer("is_default", { mode: "boolean" }).notNull().default(false),
   provider: text("provider"),
   region: text("region"),
@@ -350,6 +351,23 @@ export const invites = sqliteTable("invites", {
   usedAt: integer("used_at", { mode: "timestamp" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
 });
+
+export const orgMemberInvites = sqliteTable(
+  "org_member_invites",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull().references(() => orgs.id),
+    email: text("email").notNull(),
+    role: text("role").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    createdBy: text("created_by").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+    acceptedAt: integer("accepted_at", { mode: "timestamp" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp" }),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [index("org_member_invites_org_created").on(t.orgId, t.createdAt)],
+);
 
 export const auditLogs = sqliteTable("audit_logs", {
   id: text("id").primaryKey(),

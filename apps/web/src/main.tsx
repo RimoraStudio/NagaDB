@@ -41,6 +41,7 @@ import { AdminServersPage } from "./pages/AdminServers";
 import { AdminDatabasesPage } from "./pages/AdminDatabases";
 import { AdminAuditPage } from "./pages/AdminAudit";
 import { AdminSettingsPage } from "./pages/AdminSettings";
+import { MemberInvitePage } from "./pages/MemberInvite";
 import { LandingPage } from "./pages/Landing";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -69,6 +70,7 @@ const landingRoute = createRoute({
   },
 });
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: "/login", component: LoginPage });
+const memberInviteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/member-invites/$token", component: MemberInvitePage });
 
 const appRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -83,7 +85,7 @@ const serverDetailRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/servers/$id",
   component: ServerDetailPage,
-  validateSearch: (s: Record<string, unknown>) => ({ tab: (s.tab as string) || "overview" }),
+  validateSearch: (s: Record<string, unknown>) => ({ tab: (s.tab as string) || "overview", ...(s.db ? { db: s.db as string } : {}) }),
 });
 const hostsRoute = createRoute({ getParentRoute: () => appRoute, path: "/hosts", component: HostsPage });
 const databasesRoute = createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage });
@@ -93,6 +95,7 @@ const databaseDetailRoute = createRoute({
   component: DatabaseDetailPage,
   validateSearch: (s: Record<string, unknown>) => ({
     tab: (s.tab as string) || "overview",
+    ...(s.collection ? { collection: s.collection as string } : {}),
     ...(s.t ? { t: s.t as string } : {}),
     ...(s.b ? { b: s.b as string } : {}),
     ...(s.s ? { s: s.s as string } : {}),
@@ -149,6 +152,7 @@ const router = createRouter({
   routeTree: rootRoute.addChildren([
     landingRoute,
     loginRoute,
+    memberInviteRoute,
     adminRedirectRoute,
     adminRoot.addChildren([
       adminOverviewRoute,

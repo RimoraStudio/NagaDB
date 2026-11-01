@@ -4,10 +4,23 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { and, eq, isNull, ne } from "drizzle-orm";
-import { ApiError, assertCapability, DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, nameKey, parseCapabilities } from "@nagadb/shared";
+import {
+  ApiError,
+  assertCapability,
+  DATABASE_KEY_RE,
+  DB_IDENT_RE,
+  IDENT_RE,
+  nameKey,
+  parseCapabilities,
+  redisCommandPolicy,
+  type MongoCreateIndexInput,
+} from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
+import { mongoOptionsFrom } from "../../engine/connection-options.js";
+import * as mongo from "../../engine/mongodb.js";
+import * as redis from "../../engine/redis.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
 import { backupsDir, performBackup, runPgRestore } from "./dump.js";
 
@@ -18,18 +31,22 @@ function connOf(s: typeof schema.servers.$inferSelect) {
     adminUser: s.adminUser,
     adminPassword: decrypt(s.adminPasswordEnc),
     ssl: s.ssl,
+    mongoOptions: mongoOptionsFrom(s.engineOptions),
   };
 }
 
 const pub = (t: typeof schema.databases.$inferSelect, s?: typeof schema.servers.$inferSelect) => ({
   key: t.key,
   serverId: t.serverId,
+  engine: s?.engine,
   serverName: s?.name,
   host: s?.host,
   port: s?.port,
   ssl: s?.ssl,
+  mongoOptions: s?.engine === "mongodb" ? mongoOptionsFrom(s.engineOptions) : undefined,
   database: t.database,
-  user: t.dbUser,
+  user: s?.engine === "redis" ? undefined : (t.dbUser || undefined),
+  readOnly: s?.readOnly ?? false,
   status: t.status,
   parentId: t.parentId,
   serverCaps: s ? parseCapabilities(s.capabilities) : undefined,
@@ -57,7 +74,7 @@ export class DatabasesService {
     return s;
   }
 
-  async provision(orgId: string, key: string, serverId?: string, actorId?: string) {
+  async provision(orgId: string, key: string, serverId?: string, actorId?: string, databaseIndex?: number, initialCollection?: string) {
     const nk = nameKey(key);
 
     const [existing] = await db
@@ -74,9 +91,127 @@ export class DatabasesService {
     }
 
     const server = await this.resolveServer(orgId, serverId ?? reusable?.serverId);
+    const conn = connOf(server);
+    if (server.engine === "redis") {
+      let selectedIndex = databaseIndex;
+      if (selectedIndex === undefined) {
+        const [catalog, registered] = await Promise.all([
+          redis.databaseCatalog(conn),
+          db.select({ database: schema.databases.database }).from(schema.databases).where(and(
+            eq(schema.databases.orgId, orgId),
+            eq(schema.databases.serverId, server.id),
+            ne(schema.databases.status, "deprovisioned"),
+          )),
+        ]);
+        const used = new Set(registered.map((row) => row.database));
+        selectedIndex = catalog.databases.find((space) => space.keys === 0 && !used.has(String(space.index)))?.index;
+      }
+      if (selectedIndex === undefined)
+        throw new ApiError(409, "DATABASE_EXISTS", "no empty unregistered Redis logical database is available; adopt a populated DB or increase the configured DB count");
+      const database = String(selectedIndex);
+      const space = await redis.inspectDatabase(conn, selectedIndex);
+      if (space.keys > 0)
+        throw new ApiError(409, "DATABASE_EXISTS", "this Redis logical database already contains keys; adopt it instead");
+      const [duplicate] = await db.select().from(schema.databases).where(and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.serverId, server.id),
+        eq(schema.databases.database, database),
+        ne(schema.databases.status, "deprovisioned"),
+      ));
+      if (duplicate && duplicate.id !== reusable?.id)
+        throw new ApiError(409, "DATABASE_EXISTS", "this Redis logical database is already managed");
+      const values = {
+        key,
+        nameKey: nk,
+        serverId: server.id,
+        database,
+        dbUser: "",
+        dbPasswordEnc: encrypt(newPassword()),
+        status: "active" as const,
+        parentId: null,
+        createdAt: new Date(),
+      };
+      if (reusable) await db.update(schema.databases).set(values).where(eq(schema.databases.id, reusable.id));
+      else await db.insert(schema.databases).values({ id: randomUUID(), orgId, ...values });
+      return {
+        statusCode: reusable ? 200 as const : 201 as const,
+        body: { key, serverId: server.id, database, engine: "redis" as const, status: "active" as const },
+      };
+    }
+    if (server.engine === "mongodb") {
+      if (server.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+      const database = `ndb_${nk}_db`;
+      const dbUser = `ndb_${nk}_user`;
+      const password = newPassword();
+      const collection = initialCollection ?? "documents";
+      const [duplicate] = await db.select().from(schema.databases).where(and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.serverId, server.id),
+        eq(schema.databases.database, database),
+        ne(schema.databases.status, "deprovisioned"),
+      ));
+      if (duplicate && duplicate.id !== reusable?.id)
+        throw new ApiError(409, "DATABASE_EXISTS", "this MongoDB database is already managed");
+
+      const id = reusable?.id ?? randomUUID();
+      const values = {
+        key,
+        nameKey: nk,
+        serverId: server.id,
+        database,
+        dbUser,
+        dbPasswordEnc: encrypt(password),
+        status: "provisioning" as const,
+        parentId: null,
+        createdAt: new Date(),
+      };
+      if (reusable) await db.update(schema.databases).set(values).where(eq(schema.databases.id, id));
+      else await db.insert(schema.databases).values({ id, orgId, ...values });
+
+      let created = false;
+      try {
+        await mongo.createDatabase(conn, database, collection);
+        created = true;
+        await mongo.createUser(conn, database, dbUser, password, "readwrite");
+        await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
+        await this.notifications.notify(orgId, {
+          userId: actorId,
+          kind: "database.provisioned",
+          title: `Database ${key} is ready`,
+          link: `/dashboard/databases/${key}`,
+        });
+      } catch (error) {
+        await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
+        if (created) await mongo.dropDatabase(conn, database).catch(() => {});
+        await this.notifications.notify(orgId, {
+          userId: actorId,
+          kind: "database.provision_failed",
+          title: `Provisioning ${key} failed`,
+          body: error instanceof ApiError ? error.message : undefined,
+          link: `/dashboard/databases/${key}`,
+        });
+        throw error;
+      }
+      return {
+        statusCode: reusable ? 200 as const : 201 as const,
+        body: {
+          key,
+          host: server.host,
+          port: server.port,
+          database,
+          user: dbUser,
+          password,
+          authSource: database,
+          ssl: server.ssl,
+          mongoOptions: mongoOptionsFrom(server.engineOptions),
+          engine: "mongodb" as const,
+          status: "active" as const,
+          initialCollection: collection,
+        },
+      };
+    }
     assertCapability(server, "createDatabase", "create databases");
     assertCapability(server, "manageRoles", "create roles");
-    const conn = connOf(server);
     const database = `ndb_${nk}_db`;
     const dbUser = `ndb_${nk}_user`;
     const password = newPassword();
@@ -144,18 +279,27 @@ export class DatabasesService {
     };
   }
 
-  async adopt(orgId: string, serverId: string, dbName: string) {
+  async adopt(orgId: string, serverId: string, dbName: string, requestedKey?: string) {
     const server = await this.resolveServer(orgId, serverId);
-    assertCapability(server, "manageRoles", "create roles");
     const conn = connOf(server);
 
+    if (requestedKey && (server.engine !== "redis" || !DATABASE_KEY_RE.test(requestedKey)))
+      throw new ApiError(422, "VALIDATION_ERROR", "custom adoption keys are supported only for Redis and must be valid database keys");
+
     const low = dbName.toLowerCase();
+    if (server.engine === "redis") {
+      if (!/^\d{1,3}$/.test(dbName))
+        throw new ApiError(422, "VALIDATION_ERROR", "Redis database must be a numeric logical database index");
+      await redis.inspectDatabase(conn, Number(dbName));
+    }
     const identOk = server.engine === "postgres" ? DB_IDENT_RE.test(dbName) : IDENT_RE.test(dbName);
-    if (!identOk || low.startsWith("ndb_") || low.startsWith("nagadb_") || low.startsWith("pg_"))
+    if ((server.engine !== "redis" && !identOk) || low.startsWith("ndb_") || low.startsWith("nagadb_") || low.startsWith("pg_"))
       throw new ApiError(422, "VALIDATION_ERROR", "cannot adopt this database name");
 
-    const onServer = await engineFor(server.engine).listDatabases(conn);
-    if (!onServer.some((d) => d.name === dbName)) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found on server");
+    if (server.engine !== "redis") {
+      const onServer = await engineFor(server.engine).listDatabases(conn);
+      if (!onServer.some((d) => d.name === dbName)) throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found on server");
+    }
 
     const [dup] = await db
       .select()
@@ -163,28 +307,81 @@ export class DatabasesService {
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.serverId, serverId), eq(schema.databases.database, dbName)));
     if (dup && dup.status !== "deprovisioned") throw new ApiError(409, "DATABASE_EXISTS", "already managed");
 
-    const nk = nameKey(dbName).slice(0, 30);
+    const nk = nameKey(server.engine === "redis" ? requestedKey ?? `redis-db-${dbName}` : dbName).slice(0, 30);
     const [keyClash] = await db
       .select()
       .from(schema.databases)
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.nameKey, nk)));
-    const key = keyClash && keyClash.status !== "deprovisioned" ? `${nk}-${serverId.slice(0, 4)}` : nk;
+    if (requestedKey && keyClash && keyClash.status !== "deprovisioned")
+      throw new ApiError(409, "DATABASE_EXISTS", "that NagaDB key is already in use");
+    let reusable = keyClash?.status === "deprovisioned" ? keyClash : undefined;
+    let key = reusable?.key ?? (keyClash ? `${nk}-${serverId.slice(0, 4)}` : nk);
+    let registryNameKey = reusable?.nameKey ?? (keyClash ? key : nk);
+
+    if (keyClash && !reusable) {
+      const base = `${nk}-${serverId.slice(0, 4)}`;
+      for (let suffix = 1; ; suffix++) {
+        const candidate = suffix === 1 ? base : `${base}-${suffix}`;
+        const [candidateRow] = await db
+          .select()
+          .from(schema.databases)
+          .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, candidate)));
+        if (!candidateRow) {
+          key = candidate;
+          registryNameKey = candidate;
+          break;
+        }
+        if (candidateRow.status === "deprovisioned") {
+          reusable = candidateRow;
+          key = candidateRow.key;
+          registryNameKey = candidateRow.nameKey;
+          break;
+        }
+      }
+    }
+
+    if (server.engine === "mongodb" || server.engine === "redis") {
+      const values = {
+        key,
+        nameKey: registryNameKey,
+        serverId,
+        database: dbName,
+        dbUser: "",
+        // The registry requires an encrypted value, but MongoDB databases do not
+        // receive a synthetic per-database credential during adoption.
+        dbPasswordEnc: encrypt(newPassword()),
+        status: "active" as const,
+        parentId: null,
+        createdAt: new Date(),
+      };
+      if (reusable) {
+        await db.update(schema.databases).set(values).where(eq(schema.databases.id, reusable.id));
+      } else {
+        await db.insert(schema.databases).values({ id: randomUUID(), orgId, ...values });
+      }
+      return { key, serverId, database: dbName, status: "active", engine: server.engine };
+    }
+
+    assertCapability(server, "manageRoles", "create roles");
     const dbUser = `ndb_${nk}_user`;
     const password = newPassword();
-    const id = randomUUID();
-
-    await db.insert(schema.databases).values({
-      id,
-      orgId,
+    const id = reusable?.id ?? randomUUID();
+    const values = {
       key,
-      nameKey: nk,
+      nameKey: registryNameKey,
       serverId,
       database: dbName,
       dbUser,
       dbPasswordEnc: encrypt(password),
-      status: "provisioning",
+      status: "provisioning" as const,
+      parentId: null,
       createdAt: new Date(),
-    });
+    };
+    if (reusable) {
+      await db.update(schema.databases).set(values).where(eq(schema.databases.id, reusable.id));
+    } else {
+      await db.insert(schema.databases).values({ id, orgId, ...values });
+    }
 
     try {
       try {
@@ -270,6 +467,67 @@ export class DatabasesService {
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
     if (!parent || parent.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
     const [server] = await db.select().from(schema.servers).where(eq(schema.servers.id, parent.serverId));
+    if (server.engine === "mongodb") {
+      if (mode !== "full")
+        throw new ApiError(422, "VALIDATION_ERROR", "MongoDB branches support full logical copies only; MongoDB has no relational schema-only mode");
+      if (server.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+      if (!DATABASE_KEY_RE.test(branchKey)) throw new ApiError(422, "VALIDATION_ERROR", "invalid branch key");
+      await mongo.assertCloneable(connOf(server), parent.database);
+      const nk = nameKey(branchKey);
+      const [clash] = await db.select().from(schema.databases).where(and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.nameKey, nk),
+      ));
+      if (clash && clash.status !== "deprovisioned")
+        throw new ApiError(409, "DATABASE_EXISTS", "branch key normalizes to an existing database");
+      const database = `ndb_${nk}_db`;
+      const dbUser = `ndb_${nk}_user`;
+      const password = newPassword();
+      const reusable = clash?.status === "deprovisioned" ? clash : undefined;
+      const id = reusable?.id ?? randomUUID();
+      const values = {
+        key: branchKey,
+        nameKey: nk,
+        serverId: server.id,
+        database,
+        dbUser,
+        dbPasswordEnc: encrypt(password),
+        parentId: parent.id,
+        status: "provisioning" as const,
+        createdAt: new Date(),
+      };
+      if (reusable) await db.update(schema.databases).set(values).where(eq(schema.databases.id, id));
+      else await db.insert(schema.databases).values({ id, orgId, ...values });
+      let cloned = false;
+      try {
+        await mongo.cloneDatabase(connOf(server), parent.database, database);
+        cloned = true;
+        await mongo.createUser(connOf(server), database, dbUser, password, "readwrite");
+        await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
+      } catch (error) {
+        await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
+        if (cloned) await mongo.dropDatabase(connOf(server), database).catch(() => {});
+        await this.notifications.notify(orgId, {
+          userId: actorId,
+          kind: "database.branch_failed",
+          title: `Branch ${branchKey} failed`,
+          body: error instanceof ApiError ? error.message : undefined,
+          link: `/dashboard/databases/${key}?tab=branches`,
+        });
+        throw error;
+      }
+      return {
+        key: branchKey,
+        host: server.host,
+        port: server.port,
+        database,
+        user: dbUser,
+        password,
+        authSource: database,
+        ssl: server.ssl,
+        mongoOptions: mongoOptionsFrom(server.engineOptions),
+      };
+    }
     assertCapability(server, mode === "empty" ? "createDatabase" : "cloneDatabase", mode === "empty" ? "create databases" : "clone databases");
     assertCapability(server, "manageRoles", "create roles");
     const conn = connOf(server);
@@ -285,11 +543,9 @@ export class DatabasesService {
     const database = `ndb_${nk}_db`;
     const dbUser = `ndb_${nk}_user`;
     const password = newPassword();
-    const id = randomUUID();
-
-    await db.insert(schema.databases).values({
-      id,
-      orgId,
+    const reusable = clash?.status === "deprovisioned" ? clash : undefined;
+    const id = reusable?.id ?? randomUUID();
+    const values = {
       key: branchKey,
       nameKey: nk,
       serverId: server.id,
@@ -297,9 +553,11 @@ export class DatabasesService {
       dbUser,
       dbPasswordEnc: encrypt(password),
       parentId: parent.id,
-      status: "provisioning",
+      status: "provisioning" as const,
       createdAt: new Date(),
-    });
+    };
+    if (reusable) await db.update(schema.databases).set(values).where(eq(schema.databases.id, id));
+    else await db.insert(schema.databases).values({ id, orgId, ...values });
 
     try {
       if (mode === "empty") await engineFor(server.engine).createDatabase(conn, database);
@@ -335,6 +593,24 @@ export class DatabasesService {
     const [parent] = await db.select().from(schema.databases).where(eq(schema.databases.id, t.parentId));
     const [server] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!parent || !server) throw new ApiError(500, "INTERNAL", "branch parent or server missing");
+    if (server.engine === "mongodb") {
+      if (server.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+      await mongo.assertCloneable(connOf(server), parent.database);
+      const extraUsers = await db.select().from(schema.databaseUsers).where(eq(schema.databaseUsers.databaseId, t.id));
+      await db.update(schema.databases).set({ status: "provisioning" }).where(eq(schema.databases.id, t.id));
+      try {
+        await mongo.dropDatabase(connOf(server), t.database);
+        await mongo.cloneDatabase(connOf(server), parent.database, t.database);
+        await mongo.ensureUser(connOf(server), t.database, t.dbUser, decrypt(t.dbPasswordEnc), "readwrite");
+        for (const user of extraUsers)
+          await mongo.ensureUser(connOf(server), t.database, user.name, decrypt(user.passwordEnc), user.level as "read" | "readwrite" | "all");
+        await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, t.id));
+      } catch (error) {
+        await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, t.id));
+        throw error;
+      }
+      return { key: t.key, status: "active" };
+    }
     assertCapability(server, "cloneDatabase", "clone databases");
     assertCapability(server, "dropDatabase", "drop databases");
     const conn = connOf(server);
@@ -450,6 +726,29 @@ export class DatabasesService {
     if (child) throw new ApiError(409, "DATABASE_HAS_BRANCHES", "delete this database's branches before deleting the database");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+
+    if (s.engine === "mongodb") {
+      if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+      const users = await db.select().from(schema.databaseUsers).where(eq(schema.databaseUsers.databaseId, t.id));
+      if (t.parentId) {
+        // Dropping a MongoDB database also removes its database-scoped users.
+        await mongo.dropDatabase(connOf(s), t.database);
+      } else {
+        // Preserve adopted/main database data, but don't retire the registry record
+        // unless every managed credential has actually been removed.
+        if (t.dbUser) await mongo.dropUser(connOf(s), t.database, t.dbUser);
+        for (const user of users) await mongo.dropUser(connOf(s), t.database, user.name);
+      }
+      await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.databaseId, t.id));
+      await db.update(schema.databases).set({ status: "deprovisioned" }).where(eq(schema.databases.id, t.id));
+      return;
+    }
+    if (s.engine === "redis") {
+      await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.databaseId, t.id));
+      await db.update(schema.databases).set({ status: "deprovisioned" }).where(eq(schema.databases.id, t.id));
+      return;
+    }
+
     if (!force) assertCapability(s, "dropDatabase", "drop databases");
 
     await db.update(schema.databases).set({ status: "deprovisioning" }).where(eq(schema.databases.id, t.id));
@@ -482,6 +781,22 @@ export class DatabasesService {
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.key, key)));
     if (!t || t.status === "deprovisioned") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
+    if (s?.engine === "mongodb") {
+      if (!t.dbUser) throw new ApiError(422, "FEATURE_GATED", "this adopted MongoDB database has no NagaDB-managed connection user");
+      return {
+        key: t.key,
+        host: s.host,
+        port: s.port,
+        database: t.database,
+        user: t.dbUser,
+        password: decrypt(t.dbPasswordEnc),
+        authSource: t.database,
+        ssl: s.ssl,
+        mongoOptions: mongoOptionsFrom(s.engineOptions),
+      };
+    }
+    if (s?.engine === "redis")
+      throw new ApiError(422, "FEATURE_GATED", "Redis logical databases use the registered server credentials; there is no per-database credential to reveal");
     return {
       key: t.key,
       host: s?.host,
@@ -511,6 +826,7 @@ export class DatabasesService {
     if (dup && dup.status !== "deprovisioned") throw new ApiError(409, "DATABASE_EXISTS", "name already in use on this server");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    if (s.engine === "redis") throw new ApiError(422, "FEATURE_GATED", "Redis logical database indexes cannot be renamed");
     assertCapability(s, "renameDatabase", "rename databases");
     await engineFor(s.engine).renameDatabase(connOf(s), t.database, nk);
     await db.update(schema.databases).set({ database: nk }).where(eq(schema.databases.id, t.id));
@@ -923,6 +1239,28 @@ export class DatabasesService {
     if (!t || t.status !== "active") throw new ApiError(404, "DATABASE_NOT_FOUND", "database not found");
     const [s] = await db.select().from(schema.servers).where(eq(schema.servers.id, t.serverId));
     if (!s) throw new ApiError(500, "INTERNAL", "database server missing");
+    if (s.engine === "redis") throw new ApiError(422, "FEATURE_GATED", "Redis databases use the registered server credentials");
+    if (s.engine === "mongodb") {
+      if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+      const password = newPassword();
+      const dbUser = t.dbUser || `ndb_${t.nameKey}_user`;
+      const created = !t.dbUser;
+      if (created) await mongo.createUser(connOf(s), t.database, dbUser, password, "readwrite");
+      else await mongo.setUserPassword(connOf(s), t.database, dbUser, password);
+      await db.update(schema.databases).set({ dbUser, dbPasswordEnc: encrypt(password) }).where(eq(schema.databases.id, t.id));
+      return {
+        key: t.key,
+        user: dbUser,
+        password,
+        host: s.host,
+        port: s.port,
+        database: t.database,
+        authSource: t.database,
+        ssl: s.ssl,
+        mongoOptions: mongoOptionsFrom(s.engineOptions),
+        ...(created ? { created: true } : {}),
+      };
+    }
     assertCapability(s, "manageRoles", "alter roles");
     const password = newPassword();
     await engineFor(s.engine).setRolePassword(connOf(s), t.dbUser, password);
@@ -941,6 +1279,142 @@ export class DatabasesService {
     return { t, s };
   }
 
+  private async getMongoDatabase(orgId: string, key: string) {
+    const target = await this.getActive(orgId, key);
+    if (target.s.engine !== "mongodb")
+      throw new ApiError(422, "FEATURE_GATED", "document browsing is available only for MongoDB databases");
+    return target;
+  }
+
+  private assertMongoWritable(server: typeof schema.servers.$inferSelect) {
+    if (server.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+  }
+
+  private async getRedisDatabase(orgId: string, key: string) {
+    const target = await this.getActive(orgId, key);
+    if (target.s.engine !== "redis")
+      throw new ApiError(422, "FEATURE_GATED", "key browsing is available only for Redis databases");
+    return target;
+  }
+
+  async redisKeys(orgId: string, key: string, cursor: string, match: string, count: number) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    return redis.scanKeys(connOf(s), Number(t.database), cursor, match, count);
+  }
+
+  async redisKey(orgId: string, key: string, redisKey: string) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    return redis.readKey(connOf(s), Number(t.database), redisKey);
+  }
+
+  async updateRedisString(orgId: string, key: string, redisKey: string, value: string) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
+    return redis.updateStringKey(connOf(s), Number(t.database), redisKey, value);
+  }
+
+  async createRedisString(orgId: string, key: string, redisKey: string, value: string) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
+    return redis.createStringKey(connOf(s), Number(t.database), redisKey, value);
+  }
+
+  async renameRedisKey(orgId: string, key: string, redisKey: string, nextKey: string) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
+    return redis.renameKey(connOf(s), Number(t.database), redisKey, nextKey);
+  }
+
+  async redisSummary(orgId: string, key: string) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    return redis.databaseSummary(connOf(s), Number(t.database));
+  }
+
+  async redisCommand(orgId: string, key: string, args: string[]) {
+    const { t, s } = await this.getRedisDatabase(orgId, key);
+    if (s.readOnly && redisCommandPolicy(args, Number(t.database)).writes)
+      throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
+    return redis.executeCommand(connOf(s), Number(t.database), args);
+  }
+
+  async mongoCollections(orgId: string, key: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    return mongo.listCollections(connOf(s), t.database);
+  }
+
+  async mongoDatabaseStats(orgId: string, key: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    return mongo.databaseStats(connOf(s), t.database);
+  }
+
+  async mongoCreateCollection(orgId: string, key: string, name: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.createCollection(connOf(s), t.database, name);
+  }
+
+  async mongoRenameCollection(orgId: string, key: string, name: string, nextName: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.renameCollection(connOf(s), t.database, name, nextName);
+  }
+
+  async mongoDropCollection(orgId: string, key: string, name: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.dropCollection(connOf(s), t.database, name);
+  }
+
+  async mongoCollectionStats(orgId: string, key: string, collection: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    return mongo.collectionStats(connOf(s), t.database, collection);
+  }
+
+  async mongoIndexes(orgId: string, key: string, collection: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    return mongo.listIndexes(connOf(s), t.database, collection);
+  }
+
+  async mongoCreateIndex(orgId: string, key: string, input: MongoCreateIndexInput) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.createIndex(connOf(s), t.database, input);
+  }
+
+  async mongoDropIndex(orgId: string, key: string, collection: string, name: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.dropIndex(connOf(s), t.database, collection, name);
+  }
+
+  async mongoDocuments(
+    orgId: string,
+    key: string,
+    collection: string,
+    options: { limit?: number; offset?: number; filter?: string },
+  ) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    return mongo.listDocuments(connOf(s), t.database, collection, options);
+  }
+
+  async mongoInsertDocument(orgId: string, key: string, collection: string, document: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.insertDocument(connOf(s), t.database, collection, document);
+  }
+
+  async mongoReplaceDocument(orgId: string, key: string, collection: string, id: string, document: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.replaceDocument(connOf(s), t.database, collection, id, document);
+  }
+
+  async mongoDeleteDocument(orgId: string, key: string, collection: string, id: string) {
+    const { t, s } = await this.getMongoDatabase(orgId, key);
+    this.assertMongoWritable(s);
+    return mongo.deleteDocument(connOf(s), t.database, collection, id);
+  }
+
   async listUsers(orgId: string, key: string) {
     const { t } = await this.getActive(orgId, key);
     const rows = await db
@@ -952,8 +1426,11 @@ export class DatabasesService {
 
   async createUser(orgId: string, key: string, name: string, level: string) {
     const { t, s } = await this.getActive(orgId, key);
+    if (s.engine === "mongodb" && s.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
     const uk = nameKey(name);
     if (!uk) throw new ApiError(422, "VALIDATION_ERROR", "invalid user name");
+    if (s.engine === "mongodb" && (!IDENT_RE.test(name) || uk.length > 24))
+      throw new ApiError(422, "VALIDATION_ERROR", "MongoDB usernames must be lowercase letters, numbers, or underscores (maximum 24 characters)");
     if (!["read", "readwrite", "all"].includes(level))
       throw new ApiError(422, "VALIDATION_ERROR", "level must be read, readwrite, or all");
     const role = `ndb_${t.nameKey}_u_${uk}`;
@@ -961,18 +1438,21 @@ export class DatabasesService {
       where: and(eq(schema.databaseUsers.databaseId, t.id), eq(schema.databaseUsers.name, role)),
     });
     if (dup) throw new ApiError(409, "DATABASE_EXISTS", "a user with that name already exists");
-    assertCapability(s, "manageRoles", "create roles");
+    if (s.engine !== "mongodb") assertCapability(s, "manageRoles", "create roles");
     const password = newPassword();
     const conn = connOf(s);
     try {
-      await engineFor(s.engine).createRole(conn, role, password);
+      if (s.engine === "mongodb") await mongo.createUser(conn, t.database, role, password, level as "read" | "readwrite" | "all");
+      else await engineFor(s.engine).createRole(conn, role, password);
     } catch (e) {
-      if (e instanceof ApiError && e.code === "ROLE_EXISTS") {
+      if (s.engine !== "mongodb" && e instanceof ApiError && e.code === "ROLE_EXISTS") {
         await engineFor(s.engine).setRolePassword(conn, role, password);
       } else throw e;
     }
-    await engineFor(s.engine).grantConnect(conn, t.database, role);
-    await engineFor(s.engine).grantTablePrivileges(conn, t.database, role, level as "read" | "readwrite" | "all");
+    if (s.engine !== "mongodb") {
+      await engineFor(s.engine).grantConnect(conn, t.database, role);
+      await engineFor(s.engine).grantTablePrivileges(conn, t.database, role, level as "read" | "readwrite" | "all");
+    }
     const id = randomUUID();
     await db.insert(schema.databaseUsers).values({
       id,
@@ -983,7 +1463,16 @@ export class DatabasesService {
       passwordEnc: encrypt(password),
       createdAt: new Date(),
     });
-    return { id, user: role, password, host: s.host, port: s.port, database: t.database, ssl: s.ssl };
+    return {
+      id,
+      user: role,
+      password,
+      host: s.host,
+      port: s.port,
+      database: t.database,
+      ...(s.engine === "mongodb" ? { authSource: t.database, mongoOptions: mongoOptionsFrom(s.engineOptions) } : {}),
+      ssl: s.ssl,
+    };
   }
 
   async setUserLevel(orgId: string, key: string, userId: string, level: string) {
@@ -996,9 +1485,13 @@ export class DatabasesService {
       .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
     if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
     const conn = connOf(s);
-    await engineFor(s.engine).revokeDbPrivileges(conn, t.database, u.name);
-    await engineFor(s.engine).grantConnect(conn, t.database, u.name);
-    await engineFor(s.engine).grantTablePrivileges(conn, t.database, u.name, level as "read" | "readwrite" | "all");
+    if (s.engine === "mongodb" && s.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+    if (s.engine === "mongodb") await mongo.setUserRoles(conn, t.database, u.name, level as "read" | "readwrite" | "all");
+    else {
+      await engineFor(s.engine).revokeDbPrivileges(conn, t.database, u.name);
+      await engineFor(s.engine).grantConnect(conn, t.database, u.name);
+      await engineFor(s.engine).grantTablePrivileges(conn, t.database, u.name, level as "read" | "readwrite" | "all");
+    }
     await db.update(schema.databaseUsers).set({ level }).where(eq(schema.databaseUsers.id, u.id));
     return { id: u.id, name: u.name, level };
   }
@@ -1010,19 +1503,32 @@ export class DatabasesService {
       .from(schema.databaseUsers)
       .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
     if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
-    assertCapability(s, "manageRoles", "drop roles");
-    await engineFor(s.engine).dropRole(connOf(s), u.name).catch(() => {});
+    if (s.engine !== "mongodb") assertCapability(s, "manageRoles", "drop roles");
+    if (s.engine === "mongodb" && s.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
+    if (s.engine === "mongodb") await mongo.dropUser(connOf(s), t.database, u.name);
+    else await engineFor(s.engine).dropRole(connOf(s), u.name).catch(() => {});
     await db.delete(schema.databaseUsers).where(eq(schema.databaseUsers.id, u.id));
   }
 
   async revealUser(orgId: string, key: string, userId: string) {
-    const { t } = await this.getActive(orgId, key);
+    const { t, s } = await this.getActive(orgId, key);
     const [u] = await db
       .select()
       .from(schema.databaseUsers)
       .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
     if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
-    return { user: u.name, password: decrypt(u.passwordEnc) };
+    return {
+      user: u.name,
+      password: decrypt(u.passwordEnc),
+      ...(s.engine === "mongodb" ? {
+        host: s.host,
+        port: s.port,
+        database: t.database,
+        authSource: t.database,
+        mongoOptions: mongoOptionsFrom(s.engineOptions),
+        ssl: s.ssl,
+      } : {}),
+    };
   }
 
   async rotateUser(orgId: string, key: string, userId: string) {
@@ -1032,11 +1538,21 @@ export class DatabasesService {
       .from(schema.databaseUsers)
       .where(and(eq(schema.databaseUsers.id, userId), eq(schema.databaseUsers.databaseId, t.id)));
     if (!u) throw new ApiError(404, "DATABASE_NOT_FOUND", "user not found");
-    assertCapability(s, "manageRoles", "alter roles");
+    if (s.engine !== "mongodb") assertCapability(s, "manageRoles", "alter roles");
+    if (s.engine === "mongodb" && s.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
     const password = newPassword();
-    await engineFor(s.engine).setRolePassword(connOf(s), u.name, password);
+    if (s.engine === "mongodb") await mongo.setUserPassword(connOf(s), t.database, u.name, password);
+    else await engineFor(s.engine).setRolePassword(connOf(s), u.name, password);
     await db.update(schema.databaseUsers).set({ passwordEnc: encrypt(password) }).where(eq(schema.databaseUsers.id, u.id));
-    return { user: u.name, password, host: s.host, port: s.port, database: t.database, ssl: s.ssl };
+    return {
+      user: u.name,
+      password,
+      host: s.host,
+      port: s.port,
+      database: t.database,
+      ...(s.engine === "mongodb" ? { authSource: t.database, mongoOptions: mongoOptionsFrom(s.engineOptions) } : {}),
+      ssl: s.ssl,
+    };
   }
 
   private async getDbUser(orgId: string, key: string, userId: string) {

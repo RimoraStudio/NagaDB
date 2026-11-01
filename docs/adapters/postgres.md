@@ -1,0 +1,34 @@
+# PostgreSQL adapter
+
+- **Implementation:** `apps/api/src/engine/postgres.ts`
+- **Model:** relational SQL
+- **Default port:** 5432
+**Connection scheme:** `postgres://`
+
+## Resource model
+
+The registered PostgreSQL server is a cluster endpoint. A NagaDB database resource maps to a physical PostgreSQL database and a NagaDB-managed login role. Provisioning creates the database and role, grants the role access, records encrypted credentials, and schedules the default daily backup job. Credentials are shown only during provisioning or rotation.
+
+Adoption registers an existing database and creates/grants a NagaDB-managed role; it does not create a new physical database. Database names are quoted and validated, while SQL values are parameterized.
+
+## Supported surface
+
+- Connectivity test and server capability probes.
+- Database and role inventory; schema, table, column, object, and row browsing.
+- SQL console and the supported operation catalog.
+- Database provisioning, adoption, rename, deprovision, branches/snapshots, and managed database users, subject to probed server privileges.
+- PostgreSQL extensions and `pg_stat_database` / `pg_stat_statements` insights where available.
+- `pg_dump` / `pg_restore` imports, scheduled backups, and snapshot workflows.
+
+Unsupported privileges are represented by capability flags; do not assume the configured account is a superuser.
+
+## Connection and security notes
+
+- TLS modes are `disable`, `prefer`, `require`, and `verify-full` as normalized by the connection form.
+- Server and database credentials are encrypted at rest. Never return or log encrypted/plaintext credentials in inventory responses.
+- SQL identifiers are validated and quoted; values remain parameterized.
+- Database deletion is destructive and must stay behind confirmation and capability checks.
+
+## UI workflow
+
+Server pages show cluster health and databases. Database pages expose relational tabs such as tables, schemas, SQL, branches, backups, and insights. These PostgreSQL-specific tabs must not be generalized to engines without those concepts.

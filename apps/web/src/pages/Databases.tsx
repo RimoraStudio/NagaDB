@@ -24,19 +24,35 @@ export function DatabasesPage() {
   const { data: metrics } = useQuery({ queryKey: ["metrics"], queryFn: () => get("/v1/metrics") });
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: () => get("/v1/auth/me") });
   const [serverSel, setServerSel] = useState<string>();
+  const [redisDatabaseSel, setRedisDatabaseSel] = useState("");
 
   const srvStatus = (id: string) => metrics?.find((m: any) => m.serverId === id)?.status;
   const firstHealthy = servers?.find((s: any) => srvStatus(s.id) === "ok") ?? servers?.[0];
   const effectiveServer = serverSel ?? firstHealthy?.id ?? "";
 
   const engineFor = (serverId: string) => servers?.find((s: any) => s.id === serverId)?.engine ?? "postgres";
-  const filtered = (data ?? []).filter(
+  const serverFor = (serverId: string) => servers?.find((s: any) => s.id === serverId);
+  const provisionServer = serverFor(effectiveServer);
+  const { data: redisCatalog } = useQuery({
+    queryKey: ["redis-db-catalog", effectiveServer],
+    queryFn: () => get(`/v1/servers/${effectiveServer}/redis/databases`),
+    enabled: provisionServer?.engine === "redis",
+  });
+  const registeredRedisIndexes = new Set((data ?? [])
+    .filter((entry: any) => entry.serverId === effectiveServer && entry.engine === "redis" && entry.status !== "deprovisioned")
+    .map((entry: any) => Number(entry.database)));
+  const freeRedisIndexes = (redisCatalog?.databases ?? []).filter((entry: any) => entry.keys === 0 && !registeredRedisIndexes.has(entry.index));
+  const canProvision = !!provisionServer && (provisionServer.engine === "redis"
+    ? freeRedisIndexes.length > 0
+    : provisionServer.engine !== "mongodb" && provisionServer.capabilities?.createDatabase !== false && provisionServer.capabilities?.manageRoles !== false);
+  const visibleDatabases = (data ?? []).filter((database: any) => database.status !== "deprovisioned");
+  const filtered = visibleDatabases.filter(
     (t: any) => (!serverFilter || t.serverId === serverFilter) && (!statusFilter || t.status === statusFilter),
   );
   const byServer: Record<string, any[]> = {};
   for (const t of filtered) (byServer[t.serverId] ??= []).push(t);
-  const active = data?.filter((t: any) => t.status === "active").length ?? 0;
-  const failed = data?.filter((t: any) => t.status === "failed").length ?? 0;
+  const active = visibleDatabases.filter((t: any) => t.status === "active").length;
+  const failed = visibleDatabases.filter((t: any) => t.status === "failed").length;
 
   const rotate = useMutation({
     mutationFn: (key: string) => post(`/v1/databases/${key}/rotate`),
@@ -62,7 +78,7 @@ export function DatabasesPage() {
 
   return (
     <div>
-      <PageHeader title="Databases" hint="Isolated database + role bundles on your servers.">
+      <PageHeader title="Databases" hint="Managed database resources across your connected servers.">
         {servers && servers.length > 1 && (
           <Select value={serverFilter} onChange={(e) => setServerFilter(e.target.value)} className="w-44">
             <option value="">All servers</option>
@@ -71,15 +87,15 @@ export function DatabasesPage() {
             ))}
           </Select>
         )}
-        <Button onClick={() => setOpen(true)} disabled={!servers?.length}>
+        <Button onClick={() => setOpen(true)} disabled={!canProvision} title={!canProvision && provisionServer?.engine === "mongodb" ? "Provision MongoDB databases from the MongoDB server view, or adopt an existing database there." : undefined}>
           <Plus className="h-3.5 w-3.5" /> New database
         </Button>
       </PageHeader>
 
-      {!!data?.length && (
+      {!!visibleDatabases.length && (
         <div className="mb-5 flex divide-x divide-line overflow-hidden rounded-lg border border-line">
           {[
-            { id: "", label: "databases", value: data.length, icon: <Database className="h-3.5 w-3.5" /> },
+            { id: "", label: "databases", value: visibleDatabases.length, icon: <Database className="h-3.5 w-3.5" /> },
             { id: "active", label: "active", value: active, icon: <Activity className="h-3.5 w-3.5" /> },
             { id: "failed", label: "failed", value: failed, icon: <AlertTriangle className="h-3.5 w-3.5" /> },
           ].map((s) => (
@@ -109,14 +125,14 @@ export function DatabasesPage() {
 
       {isLoading ? (
         <SkeletonRows n={4} />
-      ) : !data?.length ? (
+      ) : !visibleDatabases.length ? (
         <Empty
           icon={<Plus className="h-6 w-6" />}
           title="No databases yet"
-          hint="Provision an isolated database + role on any registered server."
+          hint="Provision an isolated SQL database + role, or adopt an existing MongoDB database from its server."
           action={
-            <Button onClick={() => setOpen(true)} disabled={!servers?.length}>
-              New database
+            <Button onClick={() => setOpen(true)} disabled={!canProvision}>
+              New SQL database
             </Button>
           }
         />
@@ -147,7 +163,11 @@ export function DatabasesPage() {
                   <span className="font-normal normal-case tracking-normal">({dbs.length})</span>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {dbs.map((t: any) => (
+                  {dbs.map((t: any) => {
+                    const isMongo = engineFor(serverId) === "mongodb";
+                    const isRedis = engineFor(serverId) === "redis";
+                    const hasServerCredentials = isMongo || isRedis;
+                    return (
                     <div
                       key={t.key}
                       role="button"
@@ -180,8 +200,8 @@ export function DatabasesPage() {
                         </div>
                         <div className="grid grid-cols-3 gap-2 border-t border-line pt-2.5 text-[11px]">
                           <div className="min-w-0">
-                            <div className="text-[9.5px] uppercase tracking-wide text-faint">role</div>
-                            <div className="mt-0.5 truncate font-mono text-muted" title={t.user}>{t.user}</div>
+                            <div className="text-[9.5px] uppercase tracking-wide text-faint">{hasServerCredentials ? "access" : "role"}</div>
+                            <div className="mt-0.5 truncate font-mono text-muted" title={hasServerCredentials ? "Registered server credentials" : t.user}>{hasServerCredentials ? "server credentials" : t.user}</div>
                           </div>
                           <div className="min-w-0">
                             <div className="text-[9.5px] uppercase tracking-wide text-faint">host</div>
@@ -190,10 +210,9 @@ export function DatabasesPage() {
                             </div>
                           </div>
                           <div>
-                            <div className="text-[9.5px] uppercase tracking-wide text-faint">branches</div>
+                            <div className="text-[9.5px] uppercase tracking-wide text-faint">{isMongo || isRedis ? "data model" : "branches"}</div>
                             <div className="mt-0.5 flex items-center gap-1 text-muted">
-                              <GitBranch className="h-3 w-3 text-faint" />
-                              <span className="font-mono tabular-nums">{t.branchCount ?? 0}</span>
+                              {isMongo || isRedis ? <span className="font-mono">{isMongo ? "documents" : "key-value"}</span> : <><GitBranch className="h-3 w-3 text-faint" /><span className="font-mono tabular-nums">{t.branchCount ?? 0}</span></>}
                             </div>
                           </div>
                         </div>
@@ -203,7 +222,7 @@ export function DatabasesPage() {
                         </div>
                           {t.status !== "deprovisioned" && (
                           <div className="mt-2.5 flex items-center justify-end gap-1 border-t border-line pt-2.5">
-                            {t.status === "active" && (
+                            {t.status === "active" && !hasServerCredentials && (
                               <Confirm
                                 title={`Rotate password for ${t.key}?`}
                                 desc="A new password is generated and shown once. Existing connections keep working until they reconnect."
@@ -223,7 +242,7 @@ export function DatabasesPage() {
                             {scopeAllows(me?.caller?.scopes ?? [], "databases:write", { serverId: t.serverId, dbKey: t.key }) && (
                             <Confirm
                               title={`Delete database ${t.key}?`}
-                              desc="This permanently drops the database, its managed users, and snapshots from the server. It cannot be undone."
+                              desc={hasServerCredentials ? `Removes this ${isRedis ? "Redis logical DB" : "MongoDB database"} from NagaDB management only. Remote data and server credentials remain untouched.` : "This permanently drops the database, its managed users, and snapshots from the server. It cannot be undone."}
                               confirmLabel="Delete database"
                               destructive
                               requireText={t.key}
@@ -232,13 +251,13 @@ export function DatabasesPage() {
                                 <Button
                                   variant="ghost"
                                   className="hover:text-danger"
-                                  disabled={remove.isPending || t.status === "provisioning" || t.status === "deprovisioning" || (t.branchCount ?? 0) > 0 || t.serverCaps?.dropDatabase === false}
+                                  disabled={remove.isPending || t.status === "provisioning" || t.status === "deprovisioning" || (t.branchCount ?? 0) > 0 || (!hasServerCredentials && t.serverCaps?.dropDatabase === false)}
                                   title={
-                                    t.serverCaps?.dropDatabase === false
+                                    !hasServerCredentials && t.serverCaps?.dropDatabase === false
                                       ? "server admin role cannot drop databases"
                                       : (t.branchCount ?? 0) > 0
                                         ? "delete this database's branches first"
-                                        : "Delete database and its managed users"
+                                        : hasServerCredentials ? "Remove NagaDB registration; remote data is preserved" : "Delete database and its managed users"
                                   }
                                   aria-label={`Delete database ${t.key}`}
                                   onClick={(e) => e.stopPropagation()}
@@ -252,7 +271,8 @@ export function DatabasesPage() {
                         )}
                       </Card>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             );
@@ -266,12 +286,28 @@ export function DatabasesPage() {
           onSubmit={(e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
-            create.mutate({ key: f.get("key"), ...(effectiveServer ? { serverId: effectiveServer } : {}) });
+            create.mutate({
+              key: f.get("key"),
+              ...(effectiveServer ? { serverId: effectiveServer } : {}),
+              ...(provisionServer?.engine === "redis" ? { databaseIndex: Number(f.get("databaseIndex")) } : {}),
+            });
           }}
         >
           <Field label="Database key">
             <Input name="key" required placeholder="acme" pattern="[a-z][a-z0-9_-]{1,30}" />
           </Field>
+          {provisionServer?.engine === "redis" && <Field label="Redis logical database" hint="Standalone Redis supports numbered DBs; Redis Cluster only supports DB 0.">
+            <Select
+              name="databaseIndex"
+              required
+              value={freeRedisIndexes.some((entry: any) => String(entry.index) === redisDatabaseSel) ? redisDatabaseSel : String(freeRedisIndexes[0]?.index ?? "")}
+              onChange={(event) => setRedisDatabaseSel(event.target.value)}
+              disabled={!freeRedisIndexes.length}
+            >
+              {freeRedisIndexes.map((entry: any) => <option key={entry.index} value={entry.index}>DB {entry.index} · empty</option>)}
+            </Select>
+            {!freeRedisIndexes.length && <div className="mt-1 text-[11px] text-warn">No empty unregistered logical DB is available. Adopt a populated DB or increase the Redis DB count.</div>}
+          </Field>}
           <Field label="Server">
             <MiniSelect
               className="w-full"
@@ -281,7 +317,7 @@ export function DatabasesPage() {
                 label: s.name,
                 dot: srvStatus(s.id) === "ok" ? "ok" : srvStatus(s.id) === "unreachable" ? "bad" : "unknown",
               }))}
-              onChange={setServerSel}
+              onChange={(value) => { setServerSel(value); setRedisDatabaseSel(""); }}
             />
           </Field>
           {create.isError && <div className="text-[12px] text-danger">{(create.error as any).message}</div>}
@@ -289,7 +325,7 @@ export function DatabasesPage() {
             <Button variant="ghost" type="button" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button disabled={create.isPending}>{create.isPending ? "Provisioning…" : "Provision"}</Button>
+            <Button disabled={create.isPending || !canProvision} title={!canProvision ? "Choose a server with an available database resource." : undefined}>{create.isPending ? "Registering…" : provisionServer?.engine === "redis" ? "Register logical DB" : "Provision"}</Button>
           </div>
         </form>
       </Modal>

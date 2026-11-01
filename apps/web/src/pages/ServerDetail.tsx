@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearch, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Activity, Bookmark, Boxes, CalendarClock, ChevronRight, Users, Clock, Copy, Database, Download, FileText, HardDrive, History, MemoryStick, Pencil, Plus, Puzzle, RefreshCw, Server as ServerIcon, ShieldCheck, Trash2, WandSparkles, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { sql as sqlLang } from "@codemirror/lang-sql";
 import { EditorView, keymap } from "@codemirror/view";
@@ -11,11 +11,15 @@ import { tags as tt } from "@lezer/highlight";
 import { toast } from "sonner";
 import { format as formatSqlText } from "sql-formatter";
 import { del, get, patch, post } from "../api";
-import { Badge, Button, Card, Confirm, Field, Input, Modal, Select, SkeletonRows, StatusDot, Table } from "../components/ui";
+import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, Select, SkeletonRows, StatusDot, Table } from "../components/ui";
 import { EngineIcon, engineIconFor } from "./Servers";
 import { useCan } from "../perm";
+import { RedisBrowser } from "./RedisBrowser";
 
-const TABS = ["overview", "all", "roles", "activity", "ops", "sql", "orphans", "settings"] as const;
+const RedisOverview = lazy(() => import("./RedisManager").then((module) => ({ default: module.RedisOverview })));
+const RedisDatabaseInventory = lazy(() => import("./RedisManager").then((module) => ({ default: module.RedisDatabaseInventory })));
+
+const TABS = ["overview", "all", "roles", "activity", "ops", "sql", "orphans", "settings", "keys"] as const;
 type Tab = (typeof TABS)[number];
 
 const ENV_TONE = { dev: "neutral", staging: "warn", prod: "bad", other: "neutral" } as const;
@@ -35,19 +39,20 @@ const capTitle = (caps: any, cap: string, scopeTitle?: string) =>
 
 export function ServerDetailPage() {
   const { id } = useParams({ from: "/dashboard/servers/$id" });
-  const { tab } = useSearch({ from: "/dashboard/servers/$id" }) as { tab: Tab };
+  const { tab, db: selectedRedisDb } = useSearch({ from: "/dashboard/servers/$id" }) as { tab: Tab; db?: string };
   const navigate = useNavigate();
   const setTab = (t: Tab) => navigate({ to: ".", search: { tab: t } });
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const canWrite = useCan("databases:write", { serverId: id });
   const canServerWrite = useCan("servers:write", { serverId: id });
+  const canDatabaseWrite = useCan("databases:write", { serverId: id });
 
   const { data: server, isLoading } = useQuery({ queryKey: ["server", id], queryFn: () => get(`/v1/servers/${id}`) });
-  const { data: dbs } = useQuery({
+  const { data: dbs, isLoading: dbsLoading, isError: dbsError, refetch: refetchDbs } = useQuery({
     queryKey: ["svdbs", id],
     queryFn: () => get(`/v1/servers/${id}/databases`),
-    enabled: tab === "all" || tab === "orphans",
+    enabled: !!server && server.engine !== "redis" && (tab === "all" || tab === "orphans"),
   });
   const { data: roles } = useQuery({
     queryKey: ["svroles", id],
@@ -62,7 +67,7 @@ export function ServerDetailPage() {
   const { data: info } = useQuery({
     queryKey: ["svinfo", id],
     queryFn: () => get(`/v1/servers/${id}/info`),
-    enabled: tab === "overview",
+    enabled: tab === "overview" && server?.engine !== "redis",
     refetchInterval: 5000,
   });
   const hist = useRef<{ t: number; conn: number; commits: number; cpuBusy?: number; cpuTotal?: number; memPct?: number }[]>([]);
@@ -76,7 +81,7 @@ export function ServerDetailPage() {
     h.push({
       t: Date.now(),
       conn: info.activeConnections,
-      commits: info.xacts.committed,
+      commits: info.xacts?.committed ?? 0,
       cpuBusy: host ? host.cpuTotal - host.cpuIdle : undefined,
       cpuTotal: host?.cpuTotal,
       memPct: host?.memTotalKb ? 100 - (host.memAvailKb / host.memTotalKb) * 100 : undefined,
@@ -87,13 +92,13 @@ export function ServerDetailPage() {
   const { data: metrics } = useQuery({
     queryKey: ["svmetrics", id],
     queryFn: () => get(`/v1/servers/${id}/metrics`),
-    enabled: tab === "overview",
+    enabled: tab === "overview" && server?.engine !== "redis",
     refetchInterval: 60_000,
   });
   const { data: heatmap } = useQuery({
     queryKey: ["svheatmap", id],
     queryFn: () => get(`/v1/servers/${id}/metrics/heatmap`),
-    enabled: tab === "overview",
+    enabled: tab === "overview" && server?.engine !== "redis",
     refetchInterval: 300_000,
   });
   useEffect(() => {
@@ -116,16 +121,18 @@ export function ServerDetailPage() {
   const { data: allDbs } = useQuery({
     queryKey: ["databases"],
     queryFn: () => get("/v1/databases?branches=1"),
-    enabled: tab === "all" || tab === "overview",
+    enabled: !!server && server.engine !== "redis" && (tab === "all" || tab === "overview"),
   });
   const managedDbs = (allDbs ?? []).filter((t: any) => t.serverId === id);
   const [selDb, setSelDb] = useState<any>();
   const [newDb, setNewDb] = useState(false);
   const [creds, setCreds] = useState<any>();
   const createDb = useMutation({
-    mutationFn: (key: string) => post("/v1/databases", { key, serverId: id }),
+    mutationFn: ({ key, initialCollection }: { key: string; initialCollection?: string }) =>
+      post("/v1/databases", { key, serverId: id, ...(initialCollection ? { initialCollection } : {}) }),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["databases"] });
+      qc.invalidateQueries({ queryKey: ["svdbs", id] });
       setNewDb(false);
       if (r.password) setCreds(r);
       else navigate({ to: "/dashboard/databases/$key", params: { key: r.key }, search: { tab: "overview" } });
@@ -161,7 +168,8 @@ export function ServerDetailPage() {
   if (isLoading) return <SkeletonRows n={5} />;
   if (!server) return null;
   const caps = server.capabilities as Record<string, boolean> | null;
-  const missingCaps = caps ? Object.keys(caps).filter((k) => caps[k] === false) : [];
+  const missingCaps = server.engine !== "mongodb" && caps ? Object.keys(caps).filter((k) => caps[k] === false) : [];
+  const canCreateDatabase = !server.readOnly && (["mongodb", "redis"].includes(server.engine) || caps?.createDatabase !== false);
 
   return (
     <div>
@@ -195,8 +203,8 @@ export function ServerDetailPage() {
         </div>
         <Button
           onClick={() => setNewDb(true)}
-          disabled={!canServerWrite || caps?.createDatabase === false}
-          title={capTitle(caps, "createDatabase", !canServerWrite ? "requires servers:write" : undefined)}
+          disabled={!canDatabaseWrite || !canCreateDatabase}
+          title={server.readOnly ? "server is registered as read-only" : !canDatabaseWrite ? "requires databases:write" : canCreateDatabase ? undefined : capTitle(caps, "createDatabase")}
         >
           <Plus className="h-3.5 w-3.5" /> New database
         </Button>
@@ -209,9 +217,9 @@ export function ServerDetailPage() {
               <span className="text-accent">connection ok</span>
               <span className="text-muted">{test.data.latencyMs}ms</span>
               <span className="text-muted">{test.data.databaseCount} databases</span>
-              <span className="text-muted">{test.data.userCount} roles</span>
+              {server.engine !== "mongodb" && <span className="text-muted">{test.data.userCount} roles</span>}
               <span className="text-faint">{test.data.version}</span>
-              {(() => {
+              {server.engine !== "mongodb" && (() => {
                 const missing = Object.entries(test.data.capabilities ?? {})
                   .filter(([, v]) => v === false)
                   .map(([k]) => CAP_LABEL[k] ?? k);
@@ -224,17 +232,23 @@ export function ServerDetailPage() {
         </Card>
       )}
 
-      {tab === "overview" && (
+      {tab === "overview" && server.engine === "redis" && <Suspense fallback={<SkeletonRows n={4} />}><RedisOverview serverId={id} /></Suspense>}
+
+      {tab === "overview" && server.engine !== "redis" && (
         info ? (
           <div className="space-y-4">
             <div className="grid grid-cols-6 gap-px overflow-hidden rounded-lg border border-line bg-line">
               {[
-                ["version", `PG ${info.version}`, Database],
+                [
+                  "version",
+                  server.engine === "postgres" ? `PG ${info.version}` : server.engine === "mongodb" ? `MongoDB ${info.version}` : info.version,
+                  Database,
+                ],
                 ["uptime", fmtUptime(info.uptimeSeconds), Clock],
                 ["connections", `${info.activeConnections} / ${info.maxConnections}`, Activity],
                 ["databases", String(info.databaseCount), Boxes],
                 ["total size", fmtBytes(info.totalSizeBytes), HardDrive],
-                ["ssl", info.sslEnabled ? "on" : "off", ShieldCheck],
+                [server.engine === "mongodb" ? "tls" : "ssl", info.sslEnabled ? "on" : "off", ShieldCheck],
               ].map(([k, v, Icon]: any) => (
                 <div key={k} className="group bg-surface px-4 py-3 transition-colors hover:bg-surface2/50">
                   <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-faint">
@@ -283,7 +297,7 @@ export function ServerDetailPage() {
                   </Card>
                   <Card className="p-4">
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Commits / s</span>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">{server.engine === "mongodb" ? "Operations / s" : "Commits / s"}</span>
                       <span className="font-mono text-[12px] tabular-nums text-accent">
                         {tpsNow.toFixed(1)}
                       </span>
@@ -332,7 +346,7 @@ export function ServerDetailPage() {
                     {hover ? (
                       <span className="font-mono text-[11px] text-text">
                         {days[hmHover!.dow]} {String(hmHover!.hour).padStart(2, "0")}:00 ·{" "}
-                        {hover.avgConns.toFixed(1)} conns · {hover.commitsDelta} txns committed
+                        {hover.avgConns.toFixed(1)} conns · {hover.commitsDelta} {server.engine === "mongodb" ? "operations" : "txns committed"}
                       </span>
                     ) : peak ? (
                       <span className="font-mono text-[11px] text-faint">
@@ -373,6 +387,9 @@ export function ServerDetailPage() {
               );
             })()}
 
+            {server.engine === "mongodb" ? (
+              <MongoOverviewPanels info={info} />
+            ) : <>
             <div className="grid grid-cols-3 gap-4">
               {[
                 {
@@ -428,21 +445,23 @@ export function ServerDetailPage() {
                   <Activity className="h-3.5 w-3.5 text-accent/70" /> Transactions
                 </div>
                 <div className="space-y-2 font-mono text-[12px]">
-                  <Row k="committed" v={info.xacts.committed.toLocaleString()} />
-                  <Row k="rolled back" v={info.xacts.rolledBack.toLocaleString()} />
-                  <Row k="deadlocks" v={info.xacts.deadlocks.toLocaleString()} />
+                  <Row k={server.engine === "redis" ? "commands processed" : "committed"} v={info.xacts?.committed?.toLocaleString?.() ?? "—"} />
+                  {server.engine !== "redis" && <>
+                    <Row k="rolled back" v={info.xacts?.rolledBack?.toLocaleString?.() ?? "—"} />
+                    <Row k="deadlocks" v={info.xacts?.deadlocks?.toLocaleString?.() ?? "—"} />
+                  </>}
                 </div>
                 <div className="mt-3 flex items-center gap-3 border-t border-line pt-3">
                   <Donut
                     size={72}
-                    data={info.connectionsByState.map((c: any, i: number) => ({
+                    data={(info.connectionsByState ?? []).map((c: any, i: number) => ({
                       label: c.state,
                       value: c.count,
                       color: c.state === "active" ? "#3ddc84" : c.state === "idle" ? "#94a3b8" : PIE_COLORS[(i + 2) % PIE_COLORS.length],
                     }))}
                   />
                   <div className="space-y-1">
-                    {info.connectionsByState.map((c: any, i: number) => (
+                    {(info.connectionsByState ?? []).map((c: any, i: number) => (
                       <div key={c.state} className="flex items-center gap-1.5 font-mono text-[11px]">
                         <span
                           className="h-2 w-2 rounded-sm"
@@ -461,11 +480,12 @@ export function ServerDetailPage() {
 
               <Card className="col-span-2 p-4">
                 <div className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
-                  <HardDrive className="h-3.5 w-3.5 text-accent/70" /> Top databases by size
+                  <HardDrive className="h-3.5 w-3.5 text-accent/70" />
+                  {server.engine === "redis" ? "Keyspaces by key count" : "Top databases by size"}
                 </div>
                 <div className="space-y-2.5">
-                  {info.topDatabases.map((d: any) => {
-                    const max = Math.max(1, ...info.topDatabases.map((x: any) => x.sizeBytes));
+                  {(info.topDatabases ?? []).map((d: any) => {
+                    const max = Math.max(1, ...(info.topDatabases ?? []).map((x: any) => x.sizeBytes));
                     const pct = (d.sizeBytes / max) * 100;
                     return (
                       <div key={d.name} className="grid grid-cols-[160px_1fr_90px_60px] items-center gap-3">
@@ -476,30 +496,78 @@ export function ServerDetailPage() {
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <span className="text-right font-mono text-[12px] tabular-nums text-muted">{fmtBytes(d.sizeBytes)}</span>
-                        <span className="text-right font-mono text-[11px] tabular-nums text-faint">{d.connections} conn</span>
+                        <span className="text-right font-mono text-[12px] tabular-nums text-muted">
+                          {server.engine === "redis" ? `${(d.keys ?? 0).toLocaleString()} keys` : fmtBytes(d.sizeBytes)}
+                        </span>
+                        <span className="text-right font-mono text-[11px] tabular-nums text-faint">
+                          {server.engine === "redis" ? `${(d.expires ?? 0).toLocaleString()} expiring` : `${d.connections} conn`}
+                        </span>
                       </div>
                     );
                   })}
+                  {!info.topDatabases?.length && <div className="py-3 text-[12px] text-muted">No database metrics available.</div>}
                 </div>
               </Card>
             </div>
+            </>}
 
-            <ExtensionsCard server={server} managedDbs={managedDbs} />
-            <MaintenanceCard server={server} managedDbs={managedDbs} />
+            {server.engine === "postgres" && <ExtensionsCard server={server} managedDbs={managedDbs} />}
+            {server.engine !== "redis" && server.engine !== "mongodb" && <MaintenanceCard server={server} managedDbs={managedDbs} />}
           </div>
         ) : (
           <SkeletonRows n={4} />
         )
       )}
 
-      {tab === "all" && (() => {
+      {tab === "all" && server.engine === "redis" && <Suspense fallback={<SkeletonRows n={4} />}><RedisDatabaseInventory serverId={id} /></Suspense>}
+
+      {tab === "all" && server.engine !== "redis" && (() => {
         const branchNames = new Set(
           (allDbs ?? []).filter((t: any) => t.serverId === server.id && t.parentId).map((t: any) => t.database),
         );
+        const visibleDatabases = (dbs ?? []).filter((d: any) => !branchNames.has(d.name));
+        if (dbsLoading) return <SkeletonRows n={4} />;
+        if (dbsError) return (
+          <Card className="flex items-center justify-between gap-3 p-4 text-[12px] text-danger">
+            Could not load databases from this server.
+            <Button variant="outline" onClick={() => void refetchDbs()}>Retry</Button>
+          </Card>
+        );
+        if (!visibleDatabases.length) return (
+          <Empty
+            icon={<Database className="h-5 w-5" />}
+            title="No databases found"
+            hint={server.engine === "mongodb"
+              ? "Create a managed database here with its first collection and a database-scoped user, or add data in MongoDB and refresh this inventory."
+              : "This server has no visible databases yet. Create one here, or check that the server credentials can list databases."}
+            action={(
+              <div className="w-full max-w-sm space-y-3">
+                <div className="text-left text-[11px] font-medium text-muted">Quick create</div>
+                <NewDbForm
+                  compact
+                  engine={server.engine}
+                  showCancel={false}
+                  pending={createDb.isPending}
+                  error={createDb.isError ? (createDb.error as any).message : undefined}
+                  disabled={!canDatabaseWrite || !canCreateDatabase}
+                  onSubmit={(key, initialCollection) => createDb.mutate({ key, initialCollection })}
+                  onCancel={() => {}}
+                />
+                {(!canServerWrite || !canCreateDatabase) && (
+                  <p className="text-left text-[11px] text-muted">
+                    {server.readOnly ? "This server is registered as read-only." : !canDatabaseWrite ? "Creating a database requires databases:write." : "The server account cannot create databases."}
+                  </p>
+                )}
+                <Button variant="outline" onClick={() => void refetchDbs()} disabled={dbsLoading}>
+                  <RefreshCw className="h-3.5 w-3.5" /> Refresh inventory
+                </Button>
+              </div>
+            )}
+          />
+        );
         return (
         <div className="grid grid-cols-3 gap-3">
-          {(dbs ?? []).filter((d: any) => !branchNames.has(d.name)).map((d: any) => (
+          {visibleDatabases.map((d: any) => (
             <div
               key={d.name}
               role="button"
@@ -777,6 +845,7 @@ export function ServerDetailPage() {
       {tab === "ops" && <OpsPanel serverId={id} />}
 
       {tab === "sql" && <SqlPanel serverId={id} />}
+      {tab === "keys" && server.engine === "redis" && <RedisBrowser serverId={id} initialDatabase={selectedRedisDb} />}
 
       {tab === "orphans" && (
         <div className="grid grid-cols-2 gap-4">
@@ -809,9 +878,10 @@ export function ServerDetailPage() {
       <EditServer server={server} open={editing} onClose={() => setEditing(false)} />
       <Modal open={newDb} onClose={() => setNewDb(false)} title={`New database on ${server.name}`}>
         <NewDbForm
+          engine={server.engine}
           pending={createDb.isPending}
           error={createDb.isError ? (createDb.error as any).message : undefined}
-          onSubmit={(key) => createDb.mutate(key)}
+          onSubmit={(key, initialCollection) => createDb.mutate({ key, initialCollection })}
           onCancel={() => setNewDb(false)}
         />
       </Modal>
@@ -823,6 +893,9 @@ export function ServerDetailPage() {
               (k) => creds[k] !== undefined && <div key={k}>{k}: {String(creds[k])}</div>,
             )}
         </Card>
+        {creds?.engine === "mongodb" && (
+          <MongoConnectionString connection={creds} />
+        )}
         <div className="mt-3 flex justify-end">
           <Button
             onClick={() =>
@@ -843,15 +916,24 @@ const KEY_RE = /^[a-z][a-z0-9_-]{1,30}$/;
 function NewDbForm({
   pending,
   error,
+  engine,
+  disabled = false,
+  compact = false,
+  showCancel = true,
   onSubmit,
   onCancel,
 }: {
   pending: boolean;
   error?: string;
-  onSubmit: (key: string) => void;
+  engine?: string;
+  disabled?: boolean;
+  compact?: boolean;
+  showCancel?: boolean;
+  onSubmit: (key: string, initialCollection?: string) => void;
   onCancel: () => void;
 }) {
   const [key, setKey] = useState("");
+  const [initialCollection, setInitialCollection] = useState("documents");
   const [debounced, setDebounced] = useState("");
   const { data: existing } = useQuery({ queryKey: ["databases"], queryFn: () => get("/v1/databases?branches=1") });
 
@@ -867,10 +949,10 @@ function NewDbForm({
 
   return (
     <form
-      className="space-y-3"
+      className={compact ? "space-y-2" : "space-y-3"}
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid && !pending) onSubmit(key);
+        if (valid && !pending && !disabled) onSubmit(key, engine === "mongodb" ? initialCollection : undefined);
       }}
     >
       <Field label="Database name" hint={hint} hintError={!!hint}>
@@ -880,19 +962,145 @@ function NewDbForm({
           required
           placeholder="acme"
           pattern="[a-z][a-z0-9_-]{1,30}"
-          autoFocus
+          autoFocus={!compact}
+          disabled={disabled}
         />
       </Field>
+      {engine === "mongodb" && (
+        <Field label="Initial collection" hint="MongoDB creates a database when its first collection is created.">
+          <Input
+            value={initialCollection}
+            onChange={(e) => setInitialCollection(e.target.value.toLowerCase())}
+            required
+            placeholder="documents"
+            pattern="[a-z_][a-z0-9_]{0,62}"
+            disabled={disabled}
+          />
+        </Field>
+      )}
       {error && (
         <div className="rounded-md border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</div>
       )}
       <div className="flex justify-end gap-2 pt-1">
-        <Button variant="ghost" type="button" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button disabled={pending || !valid}>{pending ? "Provisioning…" : "Create"}</Button>
+        {showCancel && (
+          <Button variant="ghost" type="button" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+        <Button disabled={pending || !valid || disabled}>{pending ? "Provisioning…" : "Create database"}</Button>
       </div>
     </form>
+  );
+}
+
+function MongoOverviewPanels({ info }: { info: any }) {
+  const metrics = info.mongoMetrics ?? {};
+  const operations = metrics.operations ?? {};
+  const cache = metrics.wiredTigerCache ?? {};
+  const databases = (info.topDatabases ?? []) as any[];
+  const formatCount = (value: unknown) => value == null ? "—" : Number(value).toLocaleString();
+  const formatSize = (value: unknown) => value == null ? "—" : fmtBytes(Number(value));
+  const cacheUsage = cache.bytesInCache != null && cache.maxBytes > 0
+    ? `${Math.min(100, (cache.bytesInCache / cache.maxBytes) * 100).toFixed(1)}%`
+    : "—";
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <Card className="p-4">
+        <div className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <ServerIcon className="h-3.5 w-3.5 text-accent/70" /> MongoDB process
+        </div>
+        <div className="space-y-2 font-mono text-[12px]">
+          <Row k="process" v={metrics.process ?? "—"} />
+          <Row k="host" v={metrics.host ?? "—"} />
+          <Row k="storage engine" v={metrics.storageEngine ?? "—"} />
+          <Row k="total connections created" v={formatCount(metrics.connectionsTotalCreated)} />
+        </div>
+      </Card>
+
+      <Card className="p-4">
+        <div className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <MemoryStick className="h-3.5 w-3.5 text-accent/70" /> Process memory
+        </div>
+        <div className="space-y-2 font-mono text-[12px]">
+          <Row k="resident" v={formatSize(metrics.memoryResidentBytes)} />
+          <Row k="virtual" v={formatSize(metrics.memoryVirtualBytes)} />
+        </div>
+        <p className="mt-3 border-t border-line pt-2 text-[10px] text-faint">Reported by MongoDB serverStatus; not host-wide memory.</p>
+      </Card>
+
+      <Card className="p-4">
+        <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <Activity className="h-3.5 w-3.5 text-accent/70" /> Operations since process start
+        </div>
+        <div className="mb-3 text-[10px] text-faint">Cumulative counters; the Operations/s chart above shows the recent rate.</div>
+        <div className="grid grid-cols-2 gap-x-5 gap-y-2 font-mono text-[12px]">
+          {[["inserts", operations.insert], ["queries", operations.query], ["updates", operations.update], ["deletes", operations.delete], ["getMore", operations.getmore], ["commands", operations.command]].map(([label, value]) => (
+            <Row key={String(label)} k={String(label)} v={formatCount(value)} />
+          ))}
+        </div>
+      </Card>
+
+      <Card className="p-4">
+        <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <HardDrive className="h-3.5 w-3.5 text-accent/70" /> WiredTiger cache
+        </div>
+        {cache.bytesInCache == null && cache.maxBytes == null ? (
+          <div className="py-3 text-[12px] text-muted">Cache metrics are unavailable for this storage engine or account.</div>
+        ) : (
+          <div className="space-y-2 font-mono text-[12px]">
+            <Row k="in use" v={formatSize(cache.bytesInCache)} />
+            <Row k="configured maximum" v={formatSize(cache.maxBytes)} />
+            <Row k="cache utilization" v={cacheUsage} />
+            <Row k="pages read / written" v={`${formatCount(cache.pagesRead)} / ${formatCount(cache.pagesWritten)}`} />
+          </div>
+        )}
+      </Card>
+
+      <Card className="p-4 md:col-span-2">
+        <div className="mb-3 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
+          <Database className="h-3.5 w-3.5 text-accent/70" /> Database sizes · top {databases.length}
+        </div>
+        {databases.length ? (
+          <div className="space-y-2">
+            {databases.map((database) => (
+              <div key={database.name} className="flex items-center justify-between gap-4 border-b border-line/70 pb-2 last:border-0 last:pb-0">
+                <span className="truncate font-mono text-[12px] text-text">{database.name}</span>
+                <span className="shrink-0 font-mono text-[12px] tabular-nums text-muted">{formatSize(database.sizeBytes)}</span>
+              </div>
+            ))}
+          </div>
+        ) : <div className="py-3 text-[12px] text-muted">No user databases are visible to this account.</div>}
+        <p className="mt-3 border-t border-line pt-2 text-[10px] text-faint">Sizes come from listDatabases and may be approximate.</p>
+      </Card>
+    </div>
+  );
+}
+
+function MongoConnectionString({ connection }: { connection: any }) {
+  const srv = connection.mongoOptions?.srv === true;
+  const host = connection.host?.includes(":") && !connection.host.startsWith("[")
+    ? `[${connection.host}]:${connection.port}`
+    : `${connection.host}:${connection.port}`;
+  const hosts = srv
+    ? connection.host
+    : connection.mongoOptions?.hosts?.length
+    ? connection.mongoOptions.hosts.join(",")
+    : host;
+  const params = new URLSearchParams({ authSource: connection.authSource ?? connection.database });
+  if (connection.ssl && connection.ssl !== "disable") {
+    params.set("tls", "true");
+    if (connection.ssl === "require") params.set("tlsAllowInvalidCertificates", "true");
+  }
+  if (connection.mongoOptions?.replicaSet) params.set("replicaSet", connection.mongoOptions.replicaSet);
+  const uri = `mongodb${srv ? "+srv" : ""}://${encodeURIComponent(connection.user)}:${encodeURIComponent(connection.password)}@${hosts}/${encodeURIComponent(connection.database)}?${params}`;
+  return (
+    <div className="mt-3 flex items-center gap-2 rounded-md border border-line bg-surface2 px-3 py-2">
+      <code className="min-w-0 flex-1 break-all font-mono text-[10px] text-muted">{uri}</code>
+      <Button variant="outline" onClick={() => void navigator.clipboard.writeText(uri)} title="Copy MongoDB connection URI">
+        Copy URI
+      </Button>
+    </div>
   );
 }
 
@@ -2117,8 +2325,11 @@ function PlanNode({ node, depth }: { node: any; depth: number }) {
 function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; managed: any; onClose: () => void }) {
   const qc = useQueryClient();
   const canWrite = useCan("databases:write", { serverId: server.id });
+  const isMongo = server.engine === "mongodb";
   const user = managed?.user ?? d.owner;
-  const connStr = `postgres://${user}:<password>@${server.host}:${server.port}/${d.name}?sslmode=${server.ssl}`;
+  const connStr = isMongo
+    ? `mongodb://${server.host}:${server.port}/${d.name}?authSource=admin`
+    : `postgres://${user}:<password>@${server.host}:${server.port}/${d.name}?sslmode=${server.ssl}`;
   const [copied, setCopied] = useState(false);
   const [adoptCreds, setAdoptCreds] = useState<any>();
   const [adoptErr, setAdoptErr] = useState<string>();
@@ -2136,7 +2347,7 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
       <div className="min-w-0 space-y-4">
         <div>
           <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-faint">
-            Connection string{managed ? ` (dedicated user ${user})` : ""}
+            {isMongo ? "MongoDB endpoint" : `Connection string${managed ? ` (dedicated user ${user})` : ""}`}
           </div>
           <div className="flex items-center gap-2 rounded-md border border-line bg-surface2 px-3 py-2">
             <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{connStr}</code>
@@ -2155,34 +2366,51 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
             </button>
           </div>
           <div className="mt-1 text-[11px] text-faint">
-            {managed ? "Password was shown once at provision. Rotate it on the managed database page if lost." : "Unmanaged database. Authenticate with the owner role."}
+            {isMongo
+              ? "Uses the registered server's encrypted credentials (authSource=admin). NagaDB does not create a per-database MongoDB user."
+              : managed
+                ? "Password was shown once at provision. Rotate it on the managed database page if lost."
+                : "Unmanaged database. Authenticate with the owner role."}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-x-4 gap-y-2 font-mono text-[12px] sm:grid-cols-2">
-          <Row k="owner" v={d.owner} />
-          <Row k="encoding" v={`${d.encoding} · ${d.collate}`} />
-          <Row k="size" v={fmtBytes(d.sizeBytes)} />
-          <Row k="connections" v={`${d.connections}${d.connectionLimit > 0 ? ` / ${d.connectionLimit}` : ""}`} />
-          <Row k="commits" v={d.xactCommit?.toLocaleString()} />
-          <Row k="rollbacks" v={d.xactRollback?.toLocaleString()} />
-          <Row k="deadlocks" v={d.deadlocks?.toLocaleString()} />
-          <Row k="cache hit" v={d.cacheHitPct === null ? "—" : `${d.cacheHitPct}%`} />
-          <Row k="temp written" v={fmtBytes(d.tempBytes)} />
-          <Row k="xid age" v={fmtNum(d.xidAge)} />
-          <Row k="tablespace" v={d.tablespace} />
-          <Row k="stats reset" v={d.statsResetAt ? new Date(d.statsResetAt).toLocaleDateString() : "never"} />
-        </div>
+        {isMongo ? (
+          <div className="grid grid-cols-1 gap-x-4 gap-y-2 font-mono text-[12px] sm:grid-cols-2">
+            <Row k="engine" v="MongoDB" />
+            <Row k="database" v={d.name} />
+            <Row k="size" v={fmtBytes(d.sizeBytes)} />
+            <Row k="managed by" v={managed ? "NagaDB · documents" : "External MongoDB database"} />
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-x-4 gap-y-2 font-mono text-[12px] sm:grid-cols-2">
+            <Row k="owner" v={d.owner} />
+            <Row k="encoding" v={`${d.encoding} · ${d.collate}`} />
+            <Row k="size" v={fmtBytes(d.sizeBytes)} />
+            <Row k="connections" v={`${d.connections}${d.connectionLimit > 0 ? ` / ${d.connectionLimit}` : ""}`} />
+            <Row k="commits" v={d.xactCommit?.toLocaleString()} />
+            <Row k="rollbacks" v={d.xactRollback?.toLocaleString()} />
+            <Row k="deadlocks" v={d.deadlocks?.toLocaleString()} />
+            <Row k="cache hit" v={d.cacheHitPct === null ? "—" : `${d.cacheHitPct}%`} />
+            <Row k="temp written" v={fmtBytes(d.tempBytes)} />
+            <Row k="xid age" v={fmtNum(d.xidAge)} />
+            <Row k="tablespace" v={d.tablespace} />
+            <Row k="stats reset" v={d.statsResetAt ? new Date(d.statsResetAt).toLocaleDateString() : "never"} />
+          </div>
+        )}
 
         {adoptCreds && (
           <div className="rounded-md border border-accent/25 bg-accent/5 p-3">
             <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent">
-              Adopted as {adoptCreds.key}. Password shown once.
+              {isMongo ? `Adopted as ${adoptCreds.key}.` : `Adopted as ${adoptCreds.key}. Password shown once.`}
             </div>
-            <code className="block break-all font-mono text-[11px] text-muted">
-              postgres://{adoptCreds.user}:{adoptCreds.password}@{adoptCreds.host}:{adoptCreds.port}/
-              {adoptCreds.database}?sslmode={adoptCreds.ssl}
-            </code>
+            {isMongo ? (
+              <p className="text-[11px] text-muted">No data or MongoDB users were changed. The collection/document explorer is now available.</p>
+            ) : (
+              <code className="block break-all font-mono text-[11px] text-muted">
+                postgres://{adoptCreds.user}:{adoptCreds.password}@{adoptCreds.host}:{adoptCreds.port}/
+                {adoptCreds.database}?sslmode={adoptCreds.ssl}
+              </code>
+            )}
           </div>
         )}
         {adoptErr && (
@@ -2193,15 +2421,17 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
           {!managed && !adoptCreds && (
             <Confirm
               title={`Adopt ${d.name}?`}
-              desc={`Creates a dedicated ndb_* role with full privileges on ${d.name} and registers it as managed. Data is untouched.`}
+              desc={isMongo
+                ? `Registers ${d.name} for NagaDB's document browser. Existing MongoDB users and data are untouched.`
+                : `Creates a dedicated ndb_* role with full privileges on ${d.name} and registers it as managed. Data is untouched.`}
               confirmLabel="Adopt"
               onConfirm={() => adopt.mutate()}
               trigger={
                 <Button
                   variant="outline"
-                  disabled={!canWrite || server.capabilities?.manageRoles === false}
+                  disabled={!canWrite || (!isMongo && server.capabilities?.manageRoles === false)}
                   title={
-                    server.capabilities?.manageRoles === false
+                    !isMongo && server.capabilities?.manageRoles === false
                       ? "server admin role cannot manage roles"
                       : canWrite
                         ? undefined

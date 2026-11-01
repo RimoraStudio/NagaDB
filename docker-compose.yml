@@ -24,5 +24,49 @@ services:
     ports:
       - "5432:5432"
 
+  postgres-integration:
+    image: postgres:17
+    profiles: ["integration"]
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "55433:5432"
+
+  redis:
+    image: redis:7
+    profiles: ["dev", "integration"]
+    command: ["redis-server", "--requirepass", "redis-dev"]
+    ports:
+      - "6379:6379"
+
+  mysql:
+    image: mysql:8.4
+    profiles: ["integration"]
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql-dev
+    ports:
+      - "3306:3306"
+
+  mariadb:
+    image: mariadb:11
+    profiles: ["integration"]
+    environment:
+      MARIADB_ROOT_PASSWORD: mariadb-dev
+    ports:
+      - "3307:3306"
+
+  # Local MongoDB for development and adapter integration tests.
+  mongodb:
+    image: mongo:8
+    profiles: ["dev", "integration"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: mongo-dev
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+
 volumes:
   nagadb-data:
+  mongodb-data:

@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BadgeDollarSign, Pencil, Plus } from "lucide-react";
+import { ArrowLeft, BadgeDollarSign, Check, Copy, Pencil, Plus, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
-import { get, patch } from "../api";
-import { Badge, Button, Card, Field, Input, MiniSelect, Modal, PageHeader, SkeletonRows, Stat, Table } from "../components/ui";
+import { del, get, patch, post } from "../api";
+import { Badge, Button, Card, Confirm, Field, Input, MiniSelect, Modal, PageHeader, Select, SkeletonRows, Stat, Table } from "../components/ui";
 import { DeletePaymentConfirm, fmtAmount, PaymentModal, SubscribeModal } from "./AdminBilling";
 
 const PLANS = ["free", "team", "business", "enterprise"];
@@ -13,16 +13,65 @@ export function AdminOrgDetailPage() {
   const { id } = useParams({ strict: false }) as { id: string };
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["admin-org", id], queryFn: () => get(`/v1/admin/orgs/${id}`) });
+  const invitesQuery = useQuery({
+    queryKey: ["admin-org-invites", id],
+    queryFn: () => get(`/v1/admin/orgs/${id}/member-invites`),
+  });
   const [renameOpen, setRenameOpen] = useState(false);
   const [name, setName] = useState("");
   const [payModal, setPayModal] = useState<{ payment?: any } | null>(null);
   const [subOpen, setSubOpen] = useState(false);
   const [trialDate, setTrialDate] = useState("");
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState("member");
+  const [inviteExpiry, setInviteExpiry] = useState("168");
+  const [createdInvite, setCreatedInvite] = useState<{ id: string; email: string; role: string; expiresAt: string; token: string } | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
 
   const fmtDate = (d: any) => (d ? new Date(d).toLocaleDateString() : "—");
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-org", id] });
   const onError = (e: any) => toast.error(e.message ?? "Request failed", { description: e.code });
+  const closeInvite = () => {
+    setInviteOpen(false);
+    setCreatedInvite(null);
+    setInviteCopied(false);
+    setInviteEmail("");
+    setInviteRole("member");
+    setInviteExpiry("168");
+  };
+
+  const createInvite = useMutation({
+    mutationFn: (body: { email: string; role: string; expiresInHours: number }) => post(`/v1/admin/orgs/${id}/member-invites`, body),
+    onSuccess: (invite: any) => {
+      setCreatedInvite(invite);
+      setInviteCopied(false);
+      qc.invalidateQueries({ queryKey: ["admin-org-invites", id] });
+      toast.success("Invite link created");
+    },
+    onError,
+  });
+
+  const revokeInvite = useMutation({
+    mutationFn: (inviteId: string) => del(`/v1/admin/orgs/${id}/member-invites/${inviteId}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-org-invites", id] });
+      toast.success("Invite revoked");
+    },
+    onError,
+  });
+
+  const inviteUrl = createdInvite ? `${window.location.origin}/member-invites/${createdInvite.token}` : "";
+  const copyInviteUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setInviteCopied(true);
+      toast.success("Invite link copied");
+    } catch {
+      toast.error("Clipboard access is unavailable", { description: "Select the link and copy it manually." });
+    }
+  };
 
   const update = useMutation({
     mutationFn: (body: { plan?: string; name?: string; trialEndsAt?: string | null }) => patch(`/v1/admin/orgs/${id}`, body),
@@ -122,7 +171,18 @@ export function AdminOrgDetailPage() {
           </Card>
 
           <Card className="p-5">
-            <div className="mb-3 text-[13px] font-semibold text-text">Members</div>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="text-[13px] font-semibold text-text">Members</div>
+              <Button
+                onClick={() => {
+                  setCreatedInvite(null);
+                  setInviteEmail("");
+                  setInviteOpen(true);
+                }}
+              >
+                <UserPlus className="h-3.5 w-3.5" /> Add member
+              </Button>
+            </div>
             <Table head={["Email", "Role", "Flags", "Joined"]}>
               {data.members.map((m: any) => (
                 <tr key={m.id} className="border-t border-border/60">
@@ -136,6 +196,44 @@ export function AdminOrgDetailPage() {
                 </tr>
               ))}
             </Table>
+          </Card>
+
+          <Card className="p-5">
+            <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-text">
+              Pending invitations
+              {!!invitesQuery.data?.length && <Badge>{invitesQuery.data.length}</Badge>}
+            </div>
+            {invitesQuery.isLoading ? (
+              <SkeletonRows n={2} />
+            ) : invitesQuery.isError ? (
+              <div className="text-[12.5px] text-danger">Could not load pending invitations.</div>
+            ) : invitesQuery.data?.length ? (
+              <Table head={["Email", "Role", "Expires", ""]}>
+                {invitesQuery.data.map((invite: any) => (
+                  <tr key={invite.id} className="border-t border-border/60">
+                    <td className="px-3 py-2 font-medium text-text">{invite.email}</td>
+                    <td className="px-3 py-2 font-mono text-[12px] text-muted">{invite.role}</td>
+                    <td className="px-3 py-2 text-[12px] text-faint">{new Date(invite.expiresAt).toLocaleString()}</td>
+                    <td className="px-3 py-2 text-right">
+                      <Confirm
+                        trigger={
+                          <Button variant="ghost" className="px-2 text-danger" aria-label={`Revoke invite for ${invite.email}`}>
+                            <Trash2 className="h-3.5 w-3.5" /> Revoke
+                          </Button>
+                        }
+                        title="Revoke invite link?"
+                        desc={`The link sent to ${invite.email} will stop working.`}
+                        confirmLabel="Revoke invite"
+                        destructive
+                        onConfirm={() => revokeInvite.mutate(invite.id)}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+            ) : (
+              <div className="text-[12.5px] text-faint">No pending invitations.</div>
+            )}
           </Card>
 
           <Card className="p-5">
@@ -231,6 +329,65 @@ export function AdminOrgDetailPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={inviteOpen} onClose={closeInvite} title={createdInvite ? "Invite link created" : `Add member to ${org?.name ?? "organization"}`}>
+        {createdInvite ? (
+          <div className="space-y-4">
+            <div className="rounded-md border border-accent/25 bg-accent/5 p-3 text-[12.5px] leading-5 text-muted">
+              This link is for <span className="font-medium text-text">{createdInvite.email}</span> as <span className="font-mono text-text">{createdInvite.role}</span>.
+              It expires {new Date(createdInvite.expiresAt).toLocaleString()}. Copy it now; the full link will not be shown again.
+            </div>
+            <Field label="Invite link" hint="Anyone with this link can join the organization until it expires or is revoked.">
+              <Input readOnly value={inviteUrl} onFocus={(event) => event.currentTarget.select()} className="font-mono text-[11px]" />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={closeInvite}>Close</Button>
+              <Button onClick={() => void copyInviteUrl()}>
+                {inviteCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {inviteCopied ? "Copied" : "Copy invite link"}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              createInvite.mutate({ email: inviteEmail, role: inviteRole, expiresInHours: Number(inviteExpiry) });
+            }}
+          >
+            <Field label="Member email">
+              <Input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required maxLength={254} autoFocus />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Organization role">
+                <Select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}>
+                  <option value="member">Member</option>
+                  <option value="admin">Admin</option>
+                  <option value="viewer">Viewer</option>
+                  <option value="billing">Billing</option>
+                </Select>
+              </Field>
+              <Field label="Link expires">
+                <Select value={inviteExpiry} onChange={(event) => setInviteExpiry(event.target.value)}>
+                  <option value="24">In 24 hours</option>
+                  <option value="72">In 3 days</option>
+                  <option value="168">In 7 days</option>
+                  <option value="336">In 14 days</option>
+                  <option value="720">In 30 days</option>
+                </Select>
+              </Field>
+            </div>
+            <p className="text-[12px] leading-5 text-muted">No email is sent yet. Create the link, then copy and share it yourself. The invitee will choose a password when accepting.</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" type="button" onClick={closeInvite}>Cancel</Button>
+              <Button type="submit" disabled={!inviteEmail.trim() || createInvite.isPending}>
+                <Plus className="h-3.5 w-3.5" /> Create invite link
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {payModal && org && (

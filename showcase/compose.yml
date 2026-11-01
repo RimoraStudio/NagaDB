@@ -1,0 +1,67 @@
+services:
+  app:
+    build:
+      context: ..
+      args:
+        NAGADB_VERSION: 1.13.0
+    ports:
+      - "127.0.0.1:${NAGADB_DEMO_APP_PORT:-14100}:4100"
+    environment:
+      NAGADB_VERSION: 1.13.0
+      NAGADB_EDITION: cloud
+      NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY}
+      SESSION_SECRET: ${SHOWCASE_SESSION_SECRET}
+      NAGADB_ADMIN_KEY: ${SHOWCASE_BOOTSTRAP_KEY}
+      SQLITE_PATH: /data/nagadb.db
+      LOG_LEVEL: info
+    volumes:
+      - showcase_registry:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${SHOWCASE_POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    ports:
+      - "127.0.0.1:${NAGADB_DEMO_PG_PORT:-55432}:5432"
+    volumes:
+      - showcase_postgres:/var/lib/postgresql/data
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:7.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${SHOWCASE_MONGODB_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${SHOWCASE_MONGODB_PASSWORD}
+      MONGO_INITDB_DATABASE: storefront
+    ports:
+      - "127.0.0.1:${NAGADB_DEMO_MONGO_PORT:-27018}:27017"
+    volumes:
+      - showcase_mongodb:/data/db
+      - ./mongodb/init.js:/docker-entrypoint-initdb.d/10-nagadb-demo.js:ro
+    healthcheck:
+      test:
+        ["CMD-SHELL", "mongosh --quiet --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok'"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    restart: unless-stopped
+
+volumes:
+  showcase_registry:
+  showcase_postgres:
+  showcase_mongodb:

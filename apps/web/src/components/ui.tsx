@@ -2,7 +2,7 @@ import clsx from "clsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Database as DatabaseIcon } from "lucide-react";
-import { siPostgresql } from "simple-icons";
+import { siMariadb, siMongodb, siMysql, siPostgresql, siRedis } from "simple-icons";
 import type { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -229,7 +229,13 @@ export function Badge({ tone = "neutral", children }: { tone?: "ok" | "warn" | "
   );
 }
 
-const ENGINE_SI: Record<string, { path: string; hex: string }> = { postgres: siPostgresql };
+const ENGINE_SI: Record<string, { path: string; hex: string }> = {
+  postgres: siPostgresql,
+  mysql: siMysql,
+  mariadb: siMariadb,
+  mongodb: siMongodb,
+  redis: siRedis,
+};
 
 export function EngineLogo({ engine, className }: { engine: string; className?: string }) {
   const si = ENGINE_SI[engine];

@@ -4,6 +4,22 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-11-01
+
+### Added
+- Native MongoDB provisioning/adoption, database-scoped users, collection/index/document workflows, and full logical-copy branches; MongoDB imports remain gated.
+- Native Redis logical-DB registration/adoption, key browser, bounded value previews, string create/edit/rename, and a scoped command console.
+- Admin-created, expiring, one-use organization member invite links with revocation and account matching; invite email delivery is not included.
+- A loopback-only PostgreSQL/MongoDB showcase and shared local-development setup with seeded demo data.
+- Engine-native MongoDB and Redis server/database workspaces, plus a refreshed control-plane layout and design-system reference.
+
+### Fixed
+- Redis scripting and server-wide command families now require the appropriate server scope and confirmation, and Redis logical-DB registration is no longer blocked by SQL database capabilities.
+- MongoDB read-only servers now reject destructive database deprovisioning; managed credentials must be removed before a main database is marked deprovisioned, and deprovisioned branch rows can be reused.
+- MongoDB SRV connection strings are preserved through server registration, passed to the driver for DNS discovery, and shown as SRV URIs in the connection panel.
+- Organization invite acceptance rechecks seat limits within the membership transaction.
+- Database creation controls now use the API's `databases:write` authorization scope.
+
 ## [1.12.2] - 2026-11-01
 
 ### Fixed

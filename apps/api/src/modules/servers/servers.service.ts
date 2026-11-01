@@ -8,7 +8,9 @@ import type { z } from "zod";
 import { db, schema } from "../../registry/db.js";
 import { decrypt, encrypt, newPassword } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
+import { mongoOptionsFrom } from "../../engine/connection-options.js";
 import { isHiddenPostgresDatabase } from "../../engine/database-visibility.js";
+import * as redis from "../../engine/redis.js";
 import { managedSqlRole, unmanagedSqlRole } from "./sql-roles.js";
 import { backupsDir } from "../databases/dump.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
@@ -22,6 +24,7 @@ function connOf(s: typeof schema.servers.$inferSelect) {
     adminUser: s.adminUser,
     adminPassword: decrypt(s.adminPasswordEnc),
     ssl: s.ssl,
+    mongoOptions: mongoOptionsFrom(s.engineOptions),
   };
 }
 
@@ -163,6 +166,7 @@ export class ServersService {
       adminUser: input.adminUser,
       adminPassword: input.adminPassword,
       ssl: input.ssl,
+      mongoOptions: input.mongoOptions,
     };
     const test = await engineFor(input.engine).testConnection(conn); // throws mapped errors
 
@@ -181,6 +185,7 @@ export class ServersService {
         adminUser: input.adminUser,
         adminPasswordEnc: encrypt(input.adminPassword),
         ssl: input.ssl,
+        engineOptions: input.mongoOptions ? JSON.stringify(input.mongoOptions) : null,
         isDefault: input.isDefault,
         provider: input.provider,
         region: input.region,
@@ -197,7 +202,7 @@ export class ServersService {
 
   async update(orgId: string, id: string, input: Partial<CreateServer>, flags: { readOnly?: boolean; env?: string | null } = {}) {
     const s = await this.get(orgId, id);
-    const credsChanged = input.host || input.port || input.adminUser || input.adminPassword;
+    const credsChanged = input.host || input.port || input.adminUser || input.adminPassword || input.mongoOptions;
     let status = s.status;
     let lastSeenAt = s.lastSeenAt;
 
@@ -209,6 +214,7 @@ export class ServersService {
         adminUser: input.adminUser ?? s.adminUser,
         adminPassword: input.adminPassword ?? decrypt(s.adminPasswordEnc),
         ssl: input.ssl ?? s.ssl,
+        mongoOptions: input.mongoOptions ?? mongoOptionsFrom(s.engineOptions),
       };
       const probe = await engineFor(s.engine).testConnection(conn);
       capabilities = probe.capabilities ? JSON.stringify(probe.capabilities) : null;
@@ -228,6 +234,7 @@ export class ServersService {
         adminUser: input.adminUser ?? s.adminUser,
         adminPasswordEnc: input.adminPassword ? encrypt(input.adminPassword) : s.adminPasswordEnc,
         ssl: input.ssl ?? s.ssl,
+        engineOptions: input.mongoOptions ? JSON.stringify(input.mongoOptions) : s.engineOptions,
         isDefault: input.isDefault ?? s.isDefault,
         provider: input.provider ?? s.provider,
         region: input.region ?? s.region,
@@ -377,6 +384,24 @@ export class ServersService {
   async info(orgId: string, id: string) {
     const s = await this.get(orgId, id);
     return engineFor(s.engine).serverInfo(connOf(s));
+  }
+
+  async redisKeys(orgId: string, id: string, database: number, cursor: string, match: string, count: number) {
+    const s = await this.get(orgId, id);
+    if (s.engine !== "redis") throw new ApiError(422, "FEATURE_GATED", "key browsing is only available for Redis servers");
+    return (engineFor(s.engine) as any).scanKeys(connOf(s), database, cursor, match, count);
+  }
+
+  async redisDatabaseCatalog(orgId: string, id: string) {
+    const s = await this.get(orgId, id);
+    if (s.engine !== "redis") throw new ApiError(422, "FEATURE_GATED", "logical database inventory is only available for Redis servers");
+    return redis.databaseCatalog(connOf(s));
+  }
+
+  async redisKey(orgId: string, id: string, database: number, key: string) {
+    const s = await this.get(orgId, id);
+    if (s.engine !== "redis") throw new ApiError(422, "FEATURE_GATED", "key inspection is only available for Redis servers");
+    return (engineFor(s.engine) as any).readKey(connOf(s), database, key);
   }
 
   async tables(orgId: string, id: string, dbName: string) {
@@ -616,7 +641,7 @@ export class ServersService {
         requestedRole,
       );
       runAs = selected.name;
-      conn = { host: s.host, port: s.port, adminUser: selected.name, adminPassword: selected.password, ssl: s.ssl };
+      conn = { ...conn, adminUser: selected.name, adminPassword: selected.password };
     } else {
       const selected = unmanagedSqlRole({ name: s.adminUser, password: decrypt(s.adminPasswordEnc) }, requestedRole);
       runAs = selected.name;

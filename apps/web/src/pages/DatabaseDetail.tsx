@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearch, Link, useNavigate } from "@tanstack/react-router";
-import { Activity, AlertTriangle, Archive, ArrowDown, ArrowUp, ArrowUpDown, Calendar, Camera, Check, ChevronDown, CircleUserRound, Columns3, Copy, CopyPlus, Database, Download, Ellipsis, Eye, EyeOff, FileCode, FolderPlus, Gauge, GitBranch, GitCompareArrows, KeyRound, Layers, ListFilter, OctagonX, Pencil, Plus, RotateCcw, Rows3, Table2, Trash2, RefreshCw, Puzzle, Undo2, Upload, X } from "lucide-react";
+import { Activity, AlertTriangle, Archive, ArrowDown, ArrowUp, ArrowUpDown, Calendar, Camera, Check, ChevronDown, CircleUserRound, Columns3, Copy, CopyPlus, Database, Download, Ellipsis, Eye, EyeOff, FileCode, FolderPlus, Gauge, GitBranch, GitCompareArrows, KeyRound, Layers, ListFilter, OctagonX, Pause, Pencil, Play, Plus, RotateCcw, Rows3, Table2, Trash2, RefreshCw, Puzzle, Undo2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, del, get, getToken, patch, post } from "../api";
 import { Badge, Button, Card, Confirm, Empty, EngineLogo, Field, Input, MiniSelect, Modal, Select, SkeletonRows, Stat, StatusDot, Table } from "../components/ui";
@@ -8,6 +8,8 @@ import { AreaChart, fmtBytes, OpsPanel, SqlPanel } from "./ServerDetail";
 import { useCan } from "../perm";
 import { toast } from "sonner";
 import clsx from "clsx";
+import { MongoDatabasePage } from "./MongoDatabase";
+import { RedisDatabasePage } from "./RedisDatabase";
 
 const tone = (s: string) =>
   s === "active" ? "ok" : s === "failed" ? "bad" : s === "deprovisioned" ? "neutral" : "warn";
@@ -34,19 +36,19 @@ export function DatabaseDetailPage() {
   const { data: imports } = useQuery({
     queryKey: ["imports", database?.serverId, database?.database],
     queryFn: () => get(`/v1/imports?serverId=${database.serverId}&database=${encodeURIComponent(database.database)}`),
-    enabled: !!database && tab === "settings",
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && tab === "settings",
     refetchInterval: 3000,
   });
   const { data: tables } = useQuery({
     queryKey: ["tables", database?.serverId, database?.database],
     queryFn: () => get(`/v1/servers/${database.serverId}/databases/${database.database}/tables`),
-    enabled: !!database && (tab === "tables" || tab === "overview" || tab === "settings"),
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && (tab === "tables" || tab === "overview" || tab === "settings"),
   });
   const { data: schemas, refetch: refetchSchemas } = useQuery({
     queryKey: ["schemas", database?.serverId, database?.database],
     queryFn: () =>
       post(`/v1/servers/${database.serverId}/ops/list-schemas`, { database: database.database }).then((r) => r.result),
-    enabled: !!database && tab === "tables",
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && tab === "tables",
   });
   const schemaOp = useMutation({
     mutationFn: ({ op, name }: { op: string; name: string }) =>
@@ -64,23 +66,23 @@ export function DatabaseDetailPage() {
   const { data: extensions } = useQuery({
     queryKey: ["exts", database?.serverId, database?.database],
     queryFn: () => get(`/v1/servers/${database.serverId}/databases/${database.database}/extensions`),
-    enabled: !!database && tab === "extensions",
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && tab === "extensions",
   });
   const { data: svDbs } = useQuery({
     queryKey: ["svdbs", database?.serverId],
     queryFn: () => get(`/v1/servers/${database.serverId}/databases`),
-    enabled: !!database && canReadServer && (tab === "overview" || tab === "branches"),
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && canReadServer && (tab === "overview" || tab === "branches"),
   });
   const { data: activity } = useQuery({
     queryKey: ["svactivity", database?.serverId],
     queryFn: () => get(`/v1/servers/${database.serverId}/activity`),
-    enabled: !!database && canReadServer && (tab === "activity" || tab === "overview"),
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && canReadServer && (tab === "activity" || tab === "overview"),
     refetchInterval: 5000,
   });
   const { data: dbMetrics } = useQuery({
     queryKey: ["dbmetrics", key],
     queryFn: () => get(`/v1/databases/${key}/metrics`),
-    enabled: !!database && tab === "overview",
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && tab === "overview",
     refetchInterval: 300_000,
   });
   const [extQuery, setExtQuery] = useState("");
@@ -91,7 +93,7 @@ export function DatabaseDetailPage() {
   const { data: dbSchemas } = useQuery({
     queryKey: ["db-schemas", database?.serverId, database?.database],
     queryFn: () => get(`/v1/servers/${database.serverId}/databases/${database.database}/schemas`),
-    enabled: !!database && tab === "schemas",
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && tab === "schemas",
   });
   const createSchema = useMutation({
     mutationFn: (name: string) =>
@@ -119,24 +121,24 @@ export function DatabaseDetailPage() {
     queryKey: ["table", database?.serverId, database?.database, selTable],
     queryFn: () =>
       get(`/v1/servers/${database.serverId}/databases/${database.database}/tables/${encodeURIComponent(selTable!)}`),
-    enabled: !!database && !!selTable,
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && !!selTable,
   });
   const { data: branches } = useQuery({
     queryKey: ["branches", key],
     queryFn: () => get(`/v1/databases/${key}/branches`),
-    enabled: !!database && (tab === "branches" || (tab === "overview" && !database.parentId)),
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && (tab === "branches" || (tab === "overview" && !database.parentId)),
     refetchInterval: 5000,
   });
   const familyRootKey = database?.parentId ? database.rootKey : key;
   const { data: familyRoot } = useQuery({
     queryKey: ["database", familyRootKey],
     queryFn: () => get(`/v1/databases/${familyRootKey}`),
-    enabled: !!database?.parentId && !!familyRootKey && (tab === "overview" || tab === "branches"),
+    enabled: !!database?.parentId && !["mongodb", "redis"].includes(database.engine) && !!familyRootKey && (tab === "overview" || tab === "branches"),
   });
   const { data: familyBranches } = useQuery({
     queryKey: ["branches", familyRootKey],
     queryFn: () => get(`/v1/databases/${familyRootKey}/branches`),
-    enabled: !!database?.parentId && !!familyRootKey && tab === "overview",
+    enabled: !!database?.parentId && !["mongodb", "redis"].includes(database.engine) && !!familyRootKey && tab === "overview",
   });
   const family: any[] | undefined = !database
     ? undefined
@@ -151,12 +153,12 @@ export function DatabaseDetailPage() {
   const { data: selDbRec } = useQuery({
     queryKey: ["database", selBranchKey],
     queryFn: () => get(`/v1/databases/${selBranchKey}`),
-    enabled: !!database && tab === "branches",
+    enabled: !!database && !["mongodb", "redis"].includes(database.engine) && tab === "branches",
   });
   const { data: selDbTables } = useQuery({
     queryKey: ["tables", selDbRec?.serverId, selDbRec?.database],
     queryFn: () => get(`/v1/servers/${selDbRec.serverId}/databases/${selDbRec.database}/tables`),
-    enabled: !!selDbRec && tab === "branches",
+    enabled: !!selDbRec && database?.engine !== "mongodb" && database?.engine !== "redis" && tab === "branches",
   });
   const [menuFor, setMenuFor] = useState<{ key: string; x: number; y: number }>();
   const [branchAction, setBranchAction] = useState<{ key: string; kind: "reset" | "delete" }>();
@@ -413,6 +415,8 @@ export function DatabaseDetailPage() {
 
   if (isLoading) return <SkeletonRows n={4} />;
   if (!database) return <div className="text-muted">database not found.</div>;
+  if (database.engine === "mongodb") return <MongoDatabasePage database={database} />;
+  if (database.engine === "redis") return <RedisDatabasePage database={database} tab={tab} />;
 
   const dbImports = (imports ?? []).filter((j: any) => j.database === database.database);
 
@@ -3488,21 +3492,44 @@ const BACKUP_TONE: Record<string, "ok" | "warn" | "bad" | "neutral"> = {
   failed: "bad",
 };
 
+const backupIntervalLabel = (minutes: number) => {
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return days === 1 ? "Daily" : `Every ${days} days`;
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? "Hourly" : `Every ${hours} hours`;
+  }
+  return `Every ${minutes} minutes`;
+};
+
+const backupDateLabel = (value?: string | number | Date | null) =>
+  value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
+
 function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
   const qc = useQueryClient();
   const caps = db.serverCaps as Record<string, boolean> | undefined;
   const canRevert = !(caps?.createDatabase === false || caps?.renameDatabase === false);
   const canRestoreNew = !(caps?.createDatabase === false || caps?.manageRoles === false);
-  const { data: backups } = useQuery({
+  const backupsQuery = useQuery({
     queryKey: ["backups", db.key],
     queryFn: () => get(`/v1/databases/${db.key}/backups`),
     refetchInterval: 4000,
   });
-  const { data: jobs } = useQuery({
+  const backups = (backupsQuery.data ?? []) as any[];
+  const jobsQuery = useQuery({
     queryKey: ["dbjobs", db.key],
     queryFn: () => get(`/v1/databases/${db.key}/jobs`),
   });
+  const jobs = jobsQuery.data as any[] | undefined;
   const backupJob = (jobs ?? []).find((j: any) => j.kind === "backup");
+  const completedBackups = (backups ?? []).filter((backup: any) => backup.status === "done");
+  const latestBackup = completedBackups[0];
+  const totalBackupBytes = completedBackups.reduce((total: number, backup: any) => total + (Number(backup.sizeBytes) || 0), 0);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string>();
+  const [downloadingFile, setDownloadingFile] = useState<string>();
   const enableDaily = useMutation({
     mutationFn: () => post(`/v1/databases/${db.key}/jobs`, { kind: "backup", intervalMin: 1440, keepLast: 7, retentionDays: 7 }),
     onSuccess: () => {
@@ -3510,6 +3537,20 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
       toast.success("Daily backups enabled");
     },
     onError: (e: any) => toast.error("Could not enable backups", { description: e.message }),
+  });
+  const updateSchedule = useMutation({
+    mutationFn: ({ jobId, body }: { jobId: string; body: Record<string, unknown> }) =>
+      patch(`/v1/databases/${db.key}/jobs/${jobId}`, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["dbjobs", db.key] });
+      setScheduleOpen(false);
+      setScheduleError(undefined);
+      toast.success("Backup schedule updated");
+    },
+    onError: (error: Error) => {
+      setScheduleError(error.message);
+      toast.error("Could not update backup schedule", { description: error.message });
+    },
   });
   const revert = useMutation({
     mutationFn: (id: string) => post(`/v1/databases/${db.key}/backups/${id}/revert`, {}),
@@ -3543,6 +3584,7 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
     onError: (e: any) => setRestoreErr(`${e.message}${e.code ? ` (${e.code})` : ""}`),
   });
   const download = async (file: string) => {
+    setDownloadingFile(file);
     try {
       const res = await fetch(`/v1/databases/${db.key}/backups/${encodeURIComponent(file)}`, {
         headers: { authorization: `Bearer ${getToken()}` },
@@ -3568,105 +3610,254 @@ function BackupsPanel({ db, canWrite }: { db: any; canWrite: boolean }) {
       URL.revokeObjectURL(url);
     } catch (e: any) {
       if (e?.name !== "AbortError") toast.error(e.message);
+    } finally {
+      setDownloadingFile(undefined);
     }
   };
 
   return (
-    <Card className="p-5">
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-faint">
-          <Archive className="h-3.5 w-3.5 text-accent/70" /> Backups
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
+        <div>
+          <h2 className="flex items-center gap-2 text-[14px] font-semibold">
+            <Archive className="h-4 w-4 text-accent" /> Backup history
+          </h2>
+          <p className="mt-1 text-[11px] text-muted">Create recovery points or restore a dump from this database.</p>
         </div>
-        <div className="flex items-center gap-2">
-          {jobs === undefined ? null : backupJob ? (
-            <Badge tone={backupJob.enabled ? "ok" : "neutral"}>
-              {backupJob.intervalMin === 1440 ? "Daily" : `every ${backupJob.intervalMin}m`} · keep {backupJob.keepLast}
-              {!backupJob.enabled && " · paused"}
-            </Badge>
-          ) : (
-            <Button variant="ghost" disabled={!canWrite || db.status !== "active" || enableDaily.isPending} title={canWrite ? undefined : "requires databases:write"} onClick={() => enableDaily.mutate()}>
-              <Calendar className="h-3.5 w-3.5" /> {enableDaily.isPending ? "Enabling…" : "Enable daily backups"}
-            </Button>
-          )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => void backupsQuery.refetch()} disabled={backupsQuery.isFetching}>
+            <RefreshCw className={`h-3.5 w-3.5 ${backupsQuery.isFetching ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </Button>
           <Button
-            variant="outline"
             disabled={!canWrite || db.status !== "active" || backupNow.isPending}
-            title={canWrite ? undefined : "requires databases:write"}
+            title={!canWrite ? "Requires databases:write" : db.status !== "active" ? "Database must be active" : undefined}
             onClick={() => backupNow.mutate()}
           >
-            <Plus className="h-3.5 w-3.5" /> {backupNow.isPending ? "Backing up…" : "Backup now"}
+            <Plus className="h-3.5 w-3.5" /> {backupNow.isPending ? "Creating backup…" : "Backup now"}
           </Button>
         </div>
       </div>
-      {backups === undefined ? (
-        <div className="font-mono text-[11px] text-faint">loading…</div>
-      ) : backups.length === 0 ? (
-        <Empty
-          icon={<Archive className="h-5 w-5" />}
-          title="No backups yet"
-          hint="Run an on-demand backup or schedule one from the server's maintenance card."
-        />
-      ) : (
-        <div className="divide-y divide-line/60">
-          {backups.map((b: any) => (
-            <div key={b.id ?? b.file} className="flex items-center gap-3 py-2 font-mono text-[11px]">
-              <span className="min-w-0 flex-1 truncate text-muted" title={b.file}>{b.file}</span>
-              <span className="text-faint">{new Date(b.createdAt).toLocaleString()}</span>
-              <span className="text-faint">{b.sizeBytes != null ? fmtBytes(b.sizeBytes) : "-"}</span>
-              <span title={b.error ?? undefined}>
-                <Badge tone={BACKUP_TONE[b.status] ?? "neutral"}>{b.status}</Badge>
-              </span>
-              {b.error && (
-                <span className="max-w-48 truncate text-danger" title={b.error}>
-                  {b.error}
-                </span>
-              )}
-              <span className="flex items-center gap-1">
-                <button
-                  className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-text"
-                  title="Download"
-                  onClick={() => download(b.file)}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                </button>
-                {b.status === "done" && b.id && (
-                  <>
-                    <Confirm
-                      trigger={
-                        <button
-                          className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-warn disabled:opacity-40"
-                          title={!canRevert ? "server admin role lacks the required privileges" : canWrite ? "Revert this database to the backup" : "requires databases:write"}
-                          disabled={!canWrite || db.status !== "active" || !canRevert}
-                        >
-                          <Undo2 className="h-3.5 w-3.5" />
-                        </button>
-                      }
-                      title={`Revert ${db.database} to this backup?`}
-                      desc="The dump is restored and swapped into the live database. Active connections are closed and the current state is kept as a snapshot."
-                      confirmLabel="Revert"
-                      destructive
-                      onConfirm={() => revert.mutate(b.id)}
-                    />
-                    <button
-                      className="rounded-md p-1 text-faint transition-colors hover:bg-surface2 hover:text-accent disabled:opacity-40"
-                      title={!canRestoreNew ? "server admin role lacks the required privileges" : canWrite ? "Restore to a new database" : "requires databases:write"}
-                      disabled={!canWrite || !canRestoreNew}
-                      onClick={() => {
-                        setRestoring(b);
-                        setRestoreKey(`${db.key}-r${Date.now().toString(36)}`);
-                        setRestoreErr(undefined);
-                        setRestored(undefined);
-                      }}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
-              </span>
-            </div>
-          ))}
+
+      {backupNow.isPending && (
+        <div className="flex items-center gap-2 border-b border-accent/20 bg-accent/5 px-5 py-3 text-[12px] text-accent" role="status" aria-live="polite">
+          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+          Creating a database dump. Large databases may take a few minutes.
         </div>
       )}
+
+      <div className="border-b border-line px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface2">
+              <Calendar className="h-4 w-4 text-accent" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[12px] font-semibold">Automatic backups</h3>
+                {backupJob && <Badge tone={backupJob.enabled ? "ok" : "neutral"}>{backupJob.enabled ? "Active" : "Paused"}</Badge>}
+              </div>
+              {jobsQuery.isPending ? (
+                <p className="mt-1 text-[11px] text-faint">Loading schedule…</p>
+              ) : jobsQuery.isError ? (
+                <p className="mt-1 text-[11px] text-danger">Couldn’t load backup schedule.</p>
+              ) : backupJob ? (
+                <>
+                  <p className="mt-1 text-[11px] text-muted">
+                    {backupIntervalLabel(backupJob.intervalMin)} · keep {backupJob.keepLast} copies · delete after {backupJob.retentionDays} days
+                  </p>
+                  <p className="mt-1 text-[10px] text-faint">
+                    Last run {backupDateLabel(backupJob.lastRunAt)}
+                    {backupJob.lastStatus && <> · <span className={backupJob.lastStatus === "failed" ? "text-danger" : "text-accent"}>{backupJob.lastStatus === "ok" ? "succeeded" : backupJob.lastStatus}</span></>}
+                    {backupJob.lastError && <> · <span className="text-danger" title={backupJob.lastError}>{backupJob.lastError}</span></>}
+                  </p>
+                </>
+              ) : (
+                <p className="mt-1 max-w-2xl text-[11px] leading-5 text-muted">
+                  No schedule yet. Enable daily backups to keep the latest 7 copies and remove backups older than 7 days.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {jobsQuery.isError ? (
+            <Button variant="outline" onClick={() => void jobsQuery.refetch()}>Retry</Button>
+          ) : backupJob ? (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="outline"
+                disabled={!canWrite || updateSchedule.isPending}
+                title={!canWrite ? "Requires databases:write" : undefined}
+                onClick={() => updateSchedule.mutate({ jobId: backupJob.id, body: { enabled: !backupJob.enabled } })}
+              >
+                {backupJob.enabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                {backupJob.enabled ? "Pause" : "Resume"}
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={!canWrite || updateSchedule.isPending}
+                title={!canWrite ? "Requires databases:write" : undefined}
+                onClick={() => { setScheduleError(undefined); setScheduleOpen(true); }}
+              >
+                <Pencil className="h-3.5 w-3.5" /> Edit schedule
+              </Button>
+            </div>
+          ) : !jobsQuery.isPending ? (
+            <Button disabled={!canWrite || db.status !== "active" || enableDaily.isPending} onClick={() => enableDaily.mutate()}>
+              <Calendar className="h-3.5 w-3.5" /> {enableDaily.isPending ? "Enabling…" : "Enable daily backups"}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {!backupsQuery.isPending && !backupsQuery.isError && (
+        <div className="grid grid-cols-1 gap-px border-b border-line bg-line sm:grid-cols-3">
+          <div className="bg-panel px-5 py-3">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-faint">Completed backups</div>
+            <div className="mt-1 font-mono text-[16px] font-semibold tabular-nums">{completedBackups.length}</div>
+          </div>
+          <div className="bg-panel px-5 py-3">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-faint">Latest restore point</div>
+            <div className="mt-1 text-[12px] font-medium">{latestBackup ? backupDateLabel(latestBackup.createdAt) : "No completed backups"}</div>
+          </div>
+          <div className="bg-panel px-5 py-3">
+            <div className="text-[10px] font-medium uppercase tracking-wider text-faint">Total stored size</div>
+            <div className="mt-1 font-mono text-[14px] font-medium tabular-nums">{fmtBytes(totalBackupBytes)}</div>
+          </div>
+        </div>
+      )}
+
+      <div className="px-5 py-4">
+        {backupsQuery.isPending ? (
+          <SkeletonRows n={3} />
+        ) : backupsQuery.isError ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger/20 bg-danger/5 p-3 text-[12px]">
+            <span className="text-danger">Couldn’t load backup history: {(backupsQuery.error as Error).message}</span>
+            <Button variant="outline" onClick={() => void backupsQuery.refetch()}>Try again</Button>
+          </div>
+        ) : backups.length === 0 ? (
+          <Empty
+            icon={<Archive className="h-5 w-5" />}
+            title="No backups yet"
+            hint="Create a manual backup or enable the schedule above. Your first backup will appear here."
+          />
+        ) : (
+          <div>
+            <div className="mb-1 hidden grid-cols-[minmax(0,1.5fr)_minmax(130px,1fr)_75px_90px_minmax(0,auto)] gap-4 px-3 py-2 text-[9px] font-semibold uppercase tracking-wider text-faint md:grid">
+              <span>Backup file</span><span>Created</span><span>Size</span><span>Status</span><span className="text-right">Actions</span>
+            </div>
+            <div className="divide-y divide-line/70">
+              {backups.map((b: any) => {
+                const isComplete = b.status === "done";
+                const statusLabel = isComplete ? "Complete" : b.status === "running" ? "Running" : b.status === "failed" ? "Failed" : b.status;
+                return (
+                  <div key={b.id ?? b.file} className="grid grid-cols-1 gap-3 py-3 md:grid-cols-[minmax(0,1.5fr)_minmax(130px,1fr)_75px_90px_minmax(0,auto)] md:items-center md:gap-4 md:px-3">
+                    <div className="min-w-0">
+                      <div className="truncate font-mono text-[11px] text-text" title={b.file}>{b.file}</div>
+                      {b.error && <p className="mt-1 break-words text-[11px] leading-4 text-danger">{b.error}</p>}
+                    </div>
+                    <time className="text-[11px] text-muted" dateTime={new Date(b.createdAt).toISOString()}>{backupDateLabel(b.createdAt)}</time>
+                    <span className="font-mono text-[11px] text-muted">{b.sizeBytes != null ? fmtBytes(b.sizeBytes) : "—"}</span>
+                    <span><Badge tone={BACKUP_TONE[b.status] ?? "neutral"}>{statusLabel}</Badge></span>
+                    <div className="flex flex-wrap items-center gap-1 md:justify-end">
+                      <Button
+                        variant="ghost"
+                        disabled={!isComplete || downloadingFile === b.file}
+                        title={!isComplete ? "Only completed backups can be downloaded" : "Download backup file"}
+                        aria-label={`Download backup ${b.file}`}
+                        onClick={() => void download(b.file)}
+                      >
+                        {downloadingFile === b.file ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                        <span>Download</span>
+                      </Button>
+                      {isComplete && b.id && (
+                        <>
+                          <Confirm
+                            trigger={
+                              <Button
+                                variant="ghost"
+                                disabled={!canWrite || db.status !== "active" || !canRevert || revert.isPending}
+                                title={!canRevert ? "Server permissions do not allow database replacement" : !canWrite ? "Requires databases:write" : "Replace the live database with this backup"}
+                                aria-label={`Revert ${db.database} to ${b.file}`}
+                              >
+                                <Undo2 className="h-3.5 w-3.5" /> <span>Revert</span>
+                              </Button>
+                            }
+                            title={`Revert ${db.database} to this backup?`}
+                            desc="The dump will replace the live database. Active connections will be closed, and the current state will be saved as a snapshot first."
+                            confirmLabel="Revert database"
+                            destructive
+                            onConfirm={() => revert.mutate(b.id)}
+                          />
+                          <Button
+                            variant="ghost"
+                            disabled={!canWrite || db.status !== "active" || !canRestoreNew}
+                            title={!canRestoreNew ? "Server permissions do not allow creating a database and role" : !canWrite ? "Requires databases:write" : "Restore this backup as a separate database"}
+                            aria-label={`Restore ${b.file} into a new database`}
+                            onClick={() => {
+                              setRestoring(b);
+                              setRestoreKey(`${db.key}-r${Date.now().toString(36)}`);
+                              setRestoreErr(undefined);
+                              setRestored(undefined);
+                            }}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" /> <span>Restore copy</span>
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <Modal open={scheduleOpen && !!backupJob} onClose={() => setScheduleOpen(false)} title={`Edit backup schedule · ${db.key}`}>
+        {backupJob && (
+          <form
+            key={backupJob.id}
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const form = new FormData(event.currentTarget);
+              updateSchedule.mutate({
+                jobId: backupJob.id,
+                body: {
+                  intervalMin: Number(form.get("intervalMin")),
+                  keepLast: Number(form.get("keepLast")),
+                  retentionDays: Number(form.get("retentionDays")),
+                  enabled: form.get("enabled") === "on",
+                },
+              });
+            }}
+          >
+            <p className="text-[12px] leading-5 text-muted">Choose how often backups run and how long they’re kept. These settings apply to automatic and manual backups.</p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Field label="Run every (minutes)">
+                <Input name="intervalMin" type="number" min={1} max={10080} required defaultValue={backupJob.intervalMin} />
+              </Field>
+              <Field label="Keep last copies">
+                <Input name="keepLast" type="number" min={1} max={200} required defaultValue={backupJob.keepLast} />
+              </Field>
+              <Field label="Retention (days)">
+                <Input name="retentionDays" type="number" min={1} max={3650} required defaultValue={backupJob.retentionDays} />
+              </Field>
+            </div>
+            <p className="text-[10px] text-faint">Frequency: 1–10,080 minutes · Copies: 1–200 · Retention: 1–3,650 days.</p>
+            <label className="flex items-center gap-2 rounded-md border border-line px-3 py-2 text-[12px] text-muted">
+              <input name="enabled" type="checkbox" defaultChecked={backupJob.enabled} className="accent-[#3ddc84]" />
+              Keep this schedule active
+            </label>
+            {scheduleError && <p className="text-[12px] text-danger" role="alert">{scheduleError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="ghost" type="button" onClick={() => setScheduleOpen(false)}>Cancel</Button>
+              <Button disabled={updateSchedule.isPending}>{updateSchedule.isPending ? "Saving…" : "Save schedule"}</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <Modal open={!!restoring} onClose={() => setRestoring(undefined)} title={`Restore ${restoring?.file ?? ""}`}>
         {restored ? (

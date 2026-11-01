@@ -145,6 +145,31 @@ export class ServersController {
     return this.servers.info(req.caller!.orgId, id);
   }
 
+  @Get(":id/redis/keys")
+  @RequireScope("servers:read")
+  redisKeys(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Query("db") dbIndex = "0",
+    @Query("cursor") cursor = "0",
+    @Query("match") match = "*",
+    @Query("count") count = "50",
+  ) {
+    return this.servers.redisKeys(req.caller!.orgId, id, Number(dbIndex), cursor, match, Number(count));
+  }
+
+  @Get(":id/redis/databases")
+  @RequireScope("servers:read")
+  redisDatabases(@Req() req: Request, @Param("id") id: string) {
+    return this.servers.redisDatabaseCatalog(req.caller!.orgId, id);
+  }
+
+  @Get(":id/redis/key")
+  @RequireScope("servers:read")
+  redisKey(@Req() req: Request, @Param("id") id: string, @Query("db") dbIndex = "0", @Query("key") key = "") {
+    return this.servers.redisKey(req.caller!.orgId, id, Number(dbIndex), key);
+  }
+
   @Get(":id/orphans")
   @RequireScope("servers:read")
   orphans(@Req() req: Request, @Param("id") id: string) {

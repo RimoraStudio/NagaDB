@@ -1,10 +1,11 @@
 import { ApiError } from "./errors";
 
 /**
- * What the registered admin role can actually do on a server.
- * Probed live by the engine (role flags + a scratch database exercise) and
- * stored as JSON on servers.capabilities. `null` means never probed —
- * gates treat unknown as permissive and let the engine error surface instead.
+ * Engine capabilities saved on the registered server. SQL engines probe admin
+ * privileges with role flags and scratch operations. Engines that cannot probe
+ * reliably advertise supported workflows and surface actual permission errors
+ * when an operation runs. `null` means never probed; gates treat unknown as
+ * permissive and let the engine error surface instead.
  */
 export interface ServerCapabilities {
   /** superuser-equivalent admin role */

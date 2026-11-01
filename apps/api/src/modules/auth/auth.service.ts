@@ -1,6 +1,6 @@
 import { Injectable, UnauthorizedException } from "@nestjs/common";
 import { createHash, randomBytes } from "node:crypto";
-import { eq, and, inArray, isNull, lt, gt } from "drizzle-orm";
+import { eq, and, inArray, isNull, lt, gt, sql } from "drizzle-orm";
 import { ApiError } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
 import { Caller, scopesForRole } from "../../common/request-context.js";
@@ -33,10 +33,19 @@ export class AuthService {
   }
 
   async login(email: string, password: string) {
-    const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email));
-    if (!user || !verifyPassword(password, user.passwordHash))
+    // Accounts are represented by one user row per organization. Match credentials
+    // across those rows, then prefer the platform-admin membership when applicable.
+    const accounts = await db
+      .select()
+      .from(schema.users)
+      .where(sql`lower(${schema.users.email}) = ${email.trim().toLowerCase()}`);
+    const matching = accounts.filter((account) => verifyPassword(password, account.passwordHash));
+    const user = matching
+      .filter((account) => !account.disabledAt)
+      .sort((a, b) => Number(b.isAdmin) - Number(a.isAdmin))[0];
+    if (!user && matching.length) throw new ApiError(403, "ACCOUNT_DISABLED", "account disabled");
+    if (!user)
       throw new UnauthorizedException({ error: "Invalid credentials", code: "UNAUTHORIZED" });
-    if (user.disabledAt) throw new ApiError(403, "ACCOUNT_DISABLED", "account disabled");
     return { token: await this.createSession(user.id), user: { id: user.id, email: user.email, role: user.role, orgId: user.orgId } };
   }
 

@@ -65,6 +65,7 @@ export async function migrate() {
       host TEXT NOT NULL, port INTEGER NOT NULL DEFAULT 5432,
       admin_user TEXT NOT NULL, admin_password_enc TEXT NOT NULL,
       ssl TEXT NOT NULL DEFAULT 'require',
+      engine_options TEXT,
       is_default INTEGER NOT NULL DEFAULT 0,
       provider TEXT, region TEXT, size TEXT,
       status TEXT NOT NULL DEFAULT 'unknown', last_seen_at INTEGER,
@@ -197,6 +198,7 @@ export async function migrate() {
   await client.execute(`ALTER TABLE import_jobs ADD COLUMN created_by TEXT`).catch(() => {});
   await client.execute(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`).catch(() => {});
   await client.execute(`ALTER TABLE users ADD COLUMN disabled_at INTEGER`).catch(() => {});
+  await client.execute(`ALTER TABLE servers ADD COLUMN engine_options TEXT`).catch(() => {});
   for (const col of [
     "keep_last INTEGER NOT NULL DEFAULT 5",
     "retention_days INTEGER NOT NULL DEFAULT 30",
@@ -219,6 +221,19 @@ export async function migrate() {
     used_at INTEGER,
     created_at INTEGER NOT NULL
   )`);
+  await client.execute(`CREATE TABLE IF NOT EXISTS org_member_invites (
+    id TEXT PRIMARY KEY,
+    org_id TEXT NOT NULL REFERENCES orgs(id),
+    email TEXT NOT NULL,
+    role TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_by TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    accepted_at INTEGER,
+    revoked_at INTEGER,
+    created_at INTEGER NOT NULL
+  )`);
+  await client.execute(`CREATE INDEX IF NOT EXISTS org_member_invites_org_created ON org_member_invites(org_id, created_at)`);
   await client.execute(`INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', '1')`);
   await client.execute(`INSERT OR IGNORE INTO settings (key, value) VALUES ('default_plan', 'free')`);
 }

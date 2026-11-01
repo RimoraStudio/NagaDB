@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 
 const testUrl = process.env.TEST_POSTGRES_URL;
 const parsed = testUrl ? new URL(testUrl) : undefined;
+if (process.env.REQUIRE_ADAPTER_INTEGRATION === "1" && !testUrl)
+  throw new Error("REQUIRE_ADAPTER_INTEGRATION=1 requires TEST_POSTGRES_URL");
 
 describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
   const conn = parsed ? {
