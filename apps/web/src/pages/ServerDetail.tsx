@@ -1403,11 +1403,11 @@ export function SqlPanel({ serverId, fixedDatabase, databaseKey }: { serverId: s
             {savedOpen && (
               <>
                 <div className="fixed inset-0 z-10" onClick={() => setSavedOpen(false)} />
-                <div className="absolute right-0 top-full z-20 mt-1 w-80 overflow-hidden rounded-md border border-line bg-surface shadow-xl">
+                <div className="absolute right-0 top-full z-20 mt-1 max-h-[calc(100dvh-4rem)] w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-md border border-line bg-surface shadow-xl animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none">
                   <div className="border-b border-line px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
                     Saved queries
                   </div>
-                  <div className="max-h-80 overflow-y-auto">
+                  <div className="max-h-[calc(100dvh-7rem)] overflow-y-auto overscroll-contain">
                     {(saved ?? []).length === 0 ? (
                       <div className="px-3 py-3 text-[12px] text-muted">No saved queries.</div>
                     ) : (
@@ -1564,7 +1564,7 @@ export function SqlPanel({ serverId, fixedDatabase, databaseKey }: { serverId: s
                 {expOpen && (
                   <>
                     <div className="fixed inset-0 z-10" onClick={() => setExpOpen(false)} />
-                    <div className="absolute right-0 top-full z-20 mt-1 w-24 overflow-hidden rounded-md border border-line bg-surface shadow-xl">
+                    <div className="absolute right-0 top-full z-20 mt-1 w-24 overflow-hidden rounded-md border border-line bg-surface shadow-xl animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none">
                       {(["csv", "json", "sql"] as const).map((f) => (
                         <button
                           key={f}
@@ -2133,7 +2133,7 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
   });
   return (
     <Modal open onClose={onClose} title={d.name}>
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         <div>
           <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-faint">
             Connection string{managed ? ` (dedicated user ${user})` : ""}
@@ -2141,6 +2141,8 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
           <div className="flex items-center gap-2 rounded-md border border-line bg-surface2 px-3 py-2">
             <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{connStr}</code>
             <button
+              type="button"
+              aria-label="Copy connection string"
               onClick={() => {
                 navigator.clipboard.writeText(connStr);
                 setCopied(true);
@@ -2157,7 +2159,7 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[12px]">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-2 font-mono text-[12px] sm:grid-cols-2">
           <Row k="owner" v={d.owner} />
           <Row k="encoding" v={`${d.encoding} · ${d.collate}`} />
           <Row k="size" v={fmtBytes(d.sizeBytes)} />
@@ -2187,7 +2189,7 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
           <div className="rounded-md border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">{adoptErr}</div>
         )}
 
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
           {!managed && !adoptCreds && (
             <Confirm
               title={`Adopt ${d.name}?`}
@@ -2450,9 +2452,9 @@ function EditServer({ server, open, onClose }: { server: any; open: boolean; onC
 
 function Row({ k, v }: { k: string; v: string }) {
   return (
-    <div className="flex justify-between gap-4">
+    <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
       <span className="text-faint">{k}</span>
-      <span className="text-right text-text">{v}</span>
+      <span className="min-w-0 break-words text-right text-text [overflow-wrap:anywhere]">{v}</span>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Database as DatabaseIcon } from "lucide-react";
 import { siPostgresql } from "simple-icons";
@@ -65,18 +65,56 @@ export function MiniSelect({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ x: 0, y: 0, w: 0 });
+  const [pos, setPos] = useState({ x: 0, y: 0, w: 0, maxHeight: 224 });
   const btnRef = useRef<HTMLButtonElement>(null);
   const sel = options.find((o) => o.v === value);
   const label = sel?.label ?? value;
+  const positionMenu = useCallback(() => {
+    const button = btnRef.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const gutter = 8;
+    const maxHeight = Math.max(64, Math.min(224, window.innerHeight - gutter * 2));
+    const estimatedHeight = Math.min(maxHeight, options.length * 32 + 8);
+    const below = window.innerHeight - rect.bottom - gutter;
+    const above = rect.top - gutter;
+    const openAbove = below < estimatedHeight && above > below;
+    const height = Math.max(48, Math.min(estimatedHeight, openAbove ? above : below));
+    const width = Math.max(0, Math.min(Math.max(rect.width, 144), window.innerWidth - gutter * 2));
+    const x = Math.max(gutter, Math.min(rect.left, window.innerWidth - width - gutter));
+    const y = openAbove
+      ? Math.max(gutter, rect.top - height - 4)
+      : Math.max(gutter, Math.min(rect.bottom + 4, window.innerHeight - height - gutter));
+    setPos({ x, y, w: width, maxHeight: height });
+  }, [options.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        btnRef.current?.focus();
+      }
+    };
+    window.addEventListener("resize", positionMenu);
+    window.addEventListener("scroll", positionMenu, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("resize", positionMenu);
+      window.removeEventListener("scroll", positionMenu, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, positionMenu]);
+
   return (
     <>
       <button
         ref={btnRef}
         type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
         onClick={() => {
-          const r = btnRef.current!.getBoundingClientRect();
-          setPos({ x: r.left, y: r.bottom + 4, w: r.width });
+          positionMenu();
           setOpen(true);
         }}
         className={clsx(
@@ -96,24 +134,30 @@ export function MiniSelect({
           <>
             <div className="fixed inset-0 z-[60]" onClick={(e) => { e.stopPropagation(); setOpen(false); }} />
             <div
-              className="fixed z-[70] max-h-56 overflow-y-auto rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30"
-              style={{ left: pos.x, top: pos.y, minWidth: pos.w }}
+              role="listbox"
+              className="fixed z-[70] min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30 animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none"
+              style={{ left: pos.x, top: pos.y, width: pos.w, maxHeight: pos.maxHeight }}
               onClick={(e) => e.stopPropagation()}
             >
             {options.map((o) => (
               <button
                 key={o.v}
+                type="button"
+                role="option"
+                aria-selected={o.v === value}
                 onClick={() => {
                   onChange(o.v);
                   setOpen(false);
+                  btnRef.current?.focus();
                 }}
                 className={clsx(
-                  "flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2.5 py-1.5 text-left font-mono text-[11.5px] transition-colors",
+                  "flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
                   o.v === value ? "bg-accent/10 text-accent" : "text-muted hover:bg-surface3 hover:text-text",
                 )}
+                title={o.label}
               >
                 {o.dot && <StatusDot status={o.dot} live={o.dot === "ok"} />}
-                {o.label}
+                <span className="min-w-0 flex-1 truncate">{o.label}</span>
                 {o.v === value && (
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="ml-auto h-3 w-3">
                     <path d="M20 6 9 17l-5-5" />

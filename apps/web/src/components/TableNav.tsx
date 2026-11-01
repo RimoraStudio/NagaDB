@@ -83,7 +83,7 @@ export function TableNav({
           {pickerOpen && (
             <>
               <div className="fixed inset-0 z-10" onClick={() => setPickerOpen(false)} />
-              <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-md border border-line bg-surface2 py-1 shadow-lg">
+              <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-[min(14rem,calc(100dvh-2rem))] overflow-y-auto overscroll-contain rounded-md border border-line bg-surface2 py-1 shadow-lg animate-in fade-in-0 slide-in-from-top-1 duration-100 motion-reduce:animate-none">
                 {(schemas ?? []).map((s: any) => {
                   const count = (tables ?? []).filter((t: any) => t.schema === s.name).length;
                   return (

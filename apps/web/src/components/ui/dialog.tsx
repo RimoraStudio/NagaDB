@@ -54,7 +54,7 @@ function DialogContent({
         data-slot="dialog-content"
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-5 rounded-xl border border-border bg-surface2 p-6 text-sm text-foreground shadow-2xl shadow-black/50 duration-150 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] min-w-0 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain rounded-xl border border-border bg-surface2 p-4 text-sm text-foreground shadow-2xl shadow-black/50 duration-200 outline-none sm:gap-5 sm:p-6 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:duration-0",
           className
         )}
         {...props}
@@ -66,7 +66,7 @@ function DialogContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-3 right-3 text-muted hover:text-foreground"
+                className="absolute top-2 right-2 min-h-11 min-w-11 text-muted hover:text-foreground sm:top-3 sm:right-3 sm:min-h-8 sm:min-w-8"
                 size="icon-sm"
               />
             }
@@ -103,7 +103,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-6 -mb-6 flex flex-col-reverse gap-2 rounded-b-xl border-t border-border bg-surface p-4 sm:flex-row sm:justify-end",
+        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t border-border bg-surface p-4 sm:-mx-6 sm:-mb-6 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -123,7 +123,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "font-heading text-[15px] leading-none font-semibold tracking-tight",
+        "min-w-0 break-words pr-10 font-heading text-[15px] leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]",
         className
       )}
       {...props}

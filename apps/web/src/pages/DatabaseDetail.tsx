@@ -1109,8 +1109,11 @@ export function DatabaseDetailPage() {
         <>
           <div className="fixed inset-0 z-10" onClick={() => setMenuFor(undefined)} onContextMenu={(e) => { e.preventDefault(); setMenuFor(undefined); }} />
           <div
-            className="fixed z-20 w-44 rounded-md border border-line bg-surface2 py-1 shadow-lg"
-            style={{ left: Math.min(menuFor.x, window.innerWidth - 190), top: Math.min(menuFor.y, window.innerHeight - 140) }}
+            className="fixed z-20 max-h-[calc(100dvh-1rem)] w-44 overflow-y-auto overscroll-contain rounded-md border border-line bg-surface2 py-1 shadow-lg animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none"
+            style={{
+              left: Math.max(8, Math.min(menuFor.x, window.innerWidth - 190)),
+              top: Math.max(8, Math.min(menuFor.y, window.innerHeight - 160)),
+            }}
           >
             {(() => {
               const b = (branches ?? []).find((x: any) => x.key === menuFor.key);
@@ -2589,7 +2592,7 @@ function TableDataView({
           {exportOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setExportOpen(false)} />
-              <div className="absolute left-0 z-50 mt-1 w-28 rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30">
+              <div className="absolute right-0 z-50 mt-1 w-28 rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30 animate-in fade-in-0 zoom-in-95 duration-100 motion-reduce:animate-none">
                 {(["csv", "json", "sql"] as const).map((f) => (
                   <button
                     key={f}
@@ -2804,8 +2807,11 @@ function TableDataView({
         <>
           <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
           <div
-            className="fixed z-50 w-44 rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30"
-            style={{ left: Math.min(menu.x, window.innerWidth - 190), top: Math.min(menu.y, window.innerHeight - 320) }}
+            className="fixed z-50 max-h-[calc(100dvh-1rem)] w-44 overflow-y-auto overscroll-contain rounded-lg border border-line bg-panel p-1 shadow-xl shadow-black/30"
+            style={{
+              left: Math.max(8, Math.min(menu.x, window.innerWidth - 184)),
+              top: Math.max(8, Math.min(menu.y, window.innerHeight - 280)),
+            }}
           >
             <button
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:bg-surface2 hover:text-text"
@@ -2977,6 +2983,10 @@ function CellEditor({
   const [draft, setDraft] = useState(initial ?? "");
   const [jsonError, setJsonError] = useState<string>();
   const [options, setOptions] = useState<unknown[]>();
+  const popupWidth = Math.max(0, Math.min(json ? 384 : 288, window.innerWidth - 16));
+  const popupHeight = json ? 480 : fk ? 320 : 190;
+  const popupLeft = Math.max(8, Math.min(x, window.innerWidth - popupWidth - 8));
+  const popupTop = Math.max(8, Math.min(y, window.innerHeight - popupHeight - 8));
   useEffect(() => {
     if (fk) fkRows().then(setOptions).catch(() => setOptions([]));
   }, []);
@@ -3000,8 +3010,8 @@ function CellEditor({
     <>
       <div className="fixed inset-0 z-40" onClick={onClose} />
       <div
-        className={clsx("fixed z-50 rounded-lg border border-line bg-panel p-2 shadow-xl shadow-black/30", json ? "w-96" : "w-72")}
-        style={{ left: Math.min(x, window.innerWidth - (json ? 400 : 300)), top: y }}
+        className="fixed z-50 max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-line bg-panel p-2 shadow-xl shadow-black/30"
+        style={{ left: popupLeft, top: popupTop, width: popupWidth }}
       >
         <div className="mb-1.5 px-1 font-mono text-[10px] uppercase tracking-wide text-faint">
           {fk ? `${fk.col} → ${fk.refTable}.${fk.refCol}` : json ? "edit json" : "edit value"}

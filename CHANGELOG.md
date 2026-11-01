@@ -4,6 +4,15 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-11-01
+
+### Fixed
+- Dialogs and confirmation popups now stay within the viewport and scroll internally on smaller screens.
+- External database details and custom menus now wrap long values and reposition or constrain themselves to the viewport.
+
+### Improved
+- Added restrained popup transitions, keyboard focus handling, and reduced-motion support.
+
 ## [1.12.1] - 2026-10-31
 
 ### Fixed

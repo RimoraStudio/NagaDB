@@ -773,6 +773,7 @@ function NotificationsBell() {
         onClick={() => setOpen((o) => !o)}
         aria-label="Notifications"
         title="Notifications"
+        aria-expanded={open}
         className="relative flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface2 hover:text-text"
       >
         <Bell className="h-3.5 w-3.5" />
@@ -783,7 +784,7 @@ function NotificationsBell() {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 top-9 z-50 w-80 overflow-hidden rounded-lg border border-border bg-surface2 shadow-2xl shadow-black/50">
+        <div className="absolute right-0 top-9 z-50 w-[min(20rem,calc(100vw-2rem))] max-h-[calc(100dvh-4rem)] overflow-hidden rounded-lg border border-border bg-surface2 shadow-2xl shadow-black/50 animate-in fade-in-0 zoom-in-95 duration-150 motion-reduce:animate-none">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
             <span className="text-[12px] font-semibold">Notifications</span>
             {unread > 0 && (
@@ -795,7 +796,7 @@ function NotificationsBell() {
               </button>
             )}
           </div>
-          <div className="max-h-80 overflow-y-auto">
+          <div className="max-h-[calc(100dvh-7rem)] overflow-y-auto overscroll-contain">
             {items.length === 0 ? (
               <div className="px-4 py-8 text-center text-[12px] text-faint">No notifications yet</div>
             ) : (
@@ -892,16 +893,23 @@ function QuickNav({ servers, databases }: { servers: any[]; databases: any[] }) 
         }}
         placeholder="Search servers, databases…"
         aria-label="Quick navigation"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-controls="quick-nav-results"
+        aria-expanded={open && items.length > 0}
+        aria-haspopup="listbox"
         className="h-7 w-72 rounded-md border border-border bg-surface pl-7 pr-8 text-[12px] text-text outline-none transition-colors placeholder:text-faint focus:border-accent/50"
       />
       <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border bg-surface2 px-1 font-mono text-[9px] text-faint">
         ⌘K
       </kbd>
       {open && items.length > 0 && (
-        <div className="absolute right-0 top-9 z-50 w-72 overflow-hidden rounded-lg border border-border bg-surface2 py-1 shadow-2xl shadow-black/50">
+        <div id="quick-nav-results" role="listbox" className="absolute right-0 top-9 z-50 max-h-[calc(100dvh-4rem)] w-[min(18rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface2 py-1 shadow-2xl shadow-black/50 animate-in fade-in-0 zoom-in-95 duration-150 motion-reduce:animate-none">
           {items.map((i) => (
             <button
               key={`${i.to}:${i.label}`}
+              role="option"
+              aria-selected={false}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => go(i)}
               className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors hover:bg-surface3"
