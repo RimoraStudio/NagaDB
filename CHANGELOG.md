@@ -4,6 +4,11 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-11-02
+
+### Release
+- Version metadata only; no code changes since v1.13.0.
+
 ## [1.13.0] - 2026-11-01
 
 ### Added
