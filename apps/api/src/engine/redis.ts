@@ -26,7 +26,9 @@ function mapRedisError(error: any): ApiError {
   if (/NOPERM|permission denied/i.test(message)) return new ApiError(422, "INSUFFICIENT_PRIVILEGE", "Redis credentials lack the required permission");
   if (/DB index is out of range|SELECT is not allowed in cluster mode/i.test(message))
     return new ApiError(422, "VALIDATION_ERROR", "Redis logical database index is not available on this server");
-  if (["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET", "EHOSTUNREACH"].includes(code) || /timeout/i.test(message))
+  if (["EAI_AGAIN", "ENOTFOUND"].includes(code))
+    return new ApiError(422, "SERVER_UNREACHABLE", "server hostname could not be resolved from the API runtime");
+  if (["ECONNREFUSED", "ETIMEDOUT", "ECONNRESET", "EHOSTUNREACH"].includes(code) || /timeout/i.test(message))
     return new ApiError(422, "SERVER_UNREACHABLE", "cannot connect to Redis server");
   return new ApiError(500, "INTERNAL", "Redis operation failed");
 }

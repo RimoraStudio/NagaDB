@@ -24,7 +24,7 @@ Unregistering/deprovisioning a Redis resource **never issues `FLUSHDB` or delete
 - Logical DB catalog, key/expiry counts, client count, memory, command rate, and cache hit ratio when INFO fields are available.
 - Cursor-based `SCAN` with bounded count and glob match; each result includes a bounded, type-specific value preview. Registered database pages provide a two-column key/value table, inline string-key creation, and inline editing for string values up to 64 KB; edits preserve the existing TTL and creates never overwrite existing keys. Structured Redis values remain available through the command console.
 - One-command-per-submission request/response console. Mutations require database write scope; scripting and server-wide operations require server scope; destructive commands require explicit confirmation. `SELECT`, blocking/streaming commands, and attempts to move/copy keys into a different logical DB are blocked. Arguments and results are not written to audit logs; only the command name and outcome are recorded.
-- ACL management, backups, imports, and SQL/schema/table operations are not implemented. Redis writes are available through the command console, not the key-browser preview.
+- ACL management, backups, imports, and SQL/schema/table operations are not implemented. Redis writes are available through the command console, not the key-browser preview. `FLUSHDB` requires database-write scope and confirmation; `FLUSHALL` requires server-write scope and confirmation. There is no separate flush workflow in the key browser.
 
 INFO/CONFIG restrictions from a Redis ACL may limit catalog detail. Never treat a display limit as proof that an index is physically absent; the adapter validates selection before registration.
 

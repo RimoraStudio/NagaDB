@@ -1,127 +1,105 @@
-# Feature checklist
+# Feature status
 
-Status of the NagaDB control plane. `[x]` shipped, `[ ]` pending.
+Status of NagaDB **v1.13.2**. `[x]` means implemented; `[ ]` means not shipped. Engine-specific availability and limitations are called out below rather than implied to be universal.
 
-## Auth & orgs
+## Supported engines
 
-- [x] Email/password auth (scrypt, session tokens)
-- [x] API keys (`ndb_…`, hashed, scoped)
-- [x] Roles → scopes (owner/admin/member/viewer/billing)
-- [x] Per-resource scopes (`scope@server:<id>`, `scope@db:<key>`)
-- [x] Multi-org accounts + org switcher (≤5 orgs per email)
-- [x] Plans & limits (14-day Business trial)
-- [x] Admin-created organization member invite links (one use, expiry, revoke; no email delivery)
-- [ ] Email delivery / password reset flow
-- [ ] Local payment billing (khmer local provider, replaces Stripe)
+- [x] PostgreSQL
+- [x] MySQL
+- [x] MariaDB (uses the MySQL adapter)
+- [x] MongoDB
+- [x] Redis
+- [ ] Oracle, SQL Server, Snowflake, Databricks, IBM Db2, Cassandra, and other engines without implemented adapters
 
-## Servers
+## Accounts, organizations, and access
 
-- [x] Register Postgres server (admin creds, AES-256-GCM at rest)
-- [x] Test connection (latency, counts, version)
-- [x] Server overview (version, uptime, size, conn states, extensions)
-- [x] Live charts: connections, commits/s, CPU, memory (`pg_read_file('/proc/*')`)
-- [x] Persisted metrics (60s sampler, 24h retention, `/v1/servers/:id/metrics`)
-- [x] Activity monitor (pg_stat_activity + terminate backend)
-- [x] Ops catalog (diagnostics, sessions, maintenance, schema ops)
-- [x] Roles + orphan detection
-- [x] Provision/register database resource from server header (engine-native lifecycle)
-- [x] Read-only mode per server (enforced: SQL, ops, mutations, grants)
-- [x] Env tag per server (dev/staging/prod badges)
-- [x] Extension manager (browse pg_available_extensions, enable/disable)
-- [x] SSH host access (hosts module: connect/metrics via ssh2)
-- [x] Host Postgres provisioning (docker install + `nagadb-pg` container, reuse flow, registers server)
+- [x] Email/password accounts and revocable sessions
+- [x] Multiple organizations per account and organization switcher
+- [x] Organization roles: owner, admin, member, viewer, and billing
+- [x] Direct, team, server, and database scopes; server grants cascade to resources on that server
+- [x] Scoped API keys; API key secrets are hashed, and API-key callers are never platform admins
+- [x] Admin-created one-use member invite links with expiry, revocation, and existing-account matching
+- [x] Platform-admin password reset and session revocation
+- [ ] Self-service password reset, invitation email delivery, and general outbound email
 
-## Databases
+## Servers and hosts
 
-- [x] Provision / deprovision (resumable status flow)
-- [x] Adopt unmanaged databases
-- [x] Rename physical database
-- [x] Rotate credentials, reveal on demand
-- [x] Card-grid list, detail page
-- [x] Branches: create (full/schema/empty), reset, delete, tree view
-- [x] Schema diff (branch vs parent)
-- [x] Connection dialog with per-database role picker
-- [x] Backup on demand (`pg_dump` custom format, list + download)
-- [x] Scheduled maintenance jobs (vacuum/analyze interval runner)
-- [x] Import CSV into existing table
-- [x] Scheduled backups (jobs support a `backup` kind, pg_dump to the backups dir)
-- [x] Default daily backup on provision/adopt (7-day retention, keep 7)
-- [x] Revert in place from a backup (restore to temp db, atomic name swap, pre-revert state kept as snapshot)
-- [x] Snapshots: instant physical copies (CREATE DATABASE ... TEMPLATE), labeled, delete, missing detection
-- [x] Instant revert from a snapshot (rename swap, current state preserved as auto-snapshot)
-- [x] Query insights per database (pg_stat_statements top statements + commits/rollbacks/cache-hit/deadlocks)
+- [x] Register PostgreSQL, MySQL, MariaDB, MongoDB, and Redis servers with engine-specific connection options
+- [x] Test connections and show engine-specific health, inventory, and capability data
+- [x] Probe and surface PostgreSQL/MySQL server privileges; gate operations when a probed capability is unavailable
+- [x] Read-only server mode and environment labels
+- [x] Persist server metrics at 60-second intervals and database metrics at 5-minute intervals, with up to 7 days of history; available metrics vary by engine
+- [x] SSH host registration, connection test, and Linux `/proc` host metrics
+- [x] SSH provisioning/reuse of a Docker-based PostgreSQL 16 container; no general-purpose multi-engine host provisioner
 
-## Database users / roles
+## Relational SQL workflows
 
-- [x] Managed db users (distinct from platform users)
-- [x] Levels: read / readwrite / all
-- [x] Passwords encrypted, shown once, rotate + reveal endpoints
-- [x] Cascade delete with database
-- [x] Edit level (re-grant) on existing roles
-- [x] Per-table grants (SELECT/INSERT/UPDATE/DELETE checkbox matrix)
+Available for PostgreSQL, MySQL, and MariaDB where supported by the engine and the configured server privileges:
 
-## SQL editor
+- [x] Provision/adopt databases and manage database users, passwords, and grants
+- [x] SQL workbench with query tabs, saved queries, history, formatting, schema-aware autocomplete, and EXPLAIN plans
+- [x] Browse schemas, tables, columns, indexes, supported objects, and DDL
+- [x] Paginated table browsing, filtering, sorting, row edits, batch saves, null handling, JSON cell editing, and row duplication
+- [x] CSV import into a table and CSV/JSON/INSERT exports
+- [x] Table/schema design and supported schema operations
+- [x] Database and server activity/maintenance operations where the adapter implements them
+- [x] Logical branch, reset, and schema-diff workflows where supported; copying semantics differ by engine
+- [ ] Editing SQL workbench query-result cells in place
+- [ ] ER diagrams
 
-- [x] CodeMirror SQL editor
-- [x] Run + row grid results, timing
-- [x] EXPLAIN ANALYZE plan visualizer (collapsible node tree + raw view)
-- [x] Saved queries (named, per server)
-- [x] Query history (localStorage, 20, dedup) + server-side history
-- [x] Export results as CSV / JSON / INSERT
-- [x] Multiple query tabs (persisted per server+db)
-- [x] Schema-aware autocomplete
-- [x] SQL formatting
-- [ ] Query result edit-in-place (needs PK detection)
+### PostgreSQL-specific workflows
 
-## Table browser
+- [x] Full, schema-only, and empty branches; physical snapshots and in-place revert
+- [x] `pg_dump`/`pg_restore` exports, imports, backups, and restores
+- [x] Scheduled backups with local retention and optional configured offload command
+- [x] Query insights using `pg_stat_database` and `pg_stat_statements` when available
+- [x] PostgreSQL extension and activity tools where server privileges permit
 
-- [x] Paginated rows, sort, filters, search
-- [x] Cell edit + batch save, set null
-- [x] JSON/JSONB cell editor (validate before save)
-- [x] CSV / JSON / INSERT export (filtered + sorted, 10k cap)
-- [x] CSV import (upload, header-validated, 10k cap)
-- [x] Duplicate row
-- [x] Copy selection as CSV/JSON/INSERT
-- [x] Indexes list per table
-- [x] Table designer (add/drop column)
-- [x] Alter column (type, nullable, default)
-- [x] DDL viewer
-- [x] Objects browser (views, matviews, functions, triggers, sequences)
-- [x] Create/drop schemas + tables
-- [ ] ER diagram
+### MySQL/MariaDB limitations
 
-## Imports
+- [x] Full branches copy base-table structures and rows; schema-only branches copy base-table definitions; empty branches create an empty database
+- [ ] PostgreSQL-style physical snapshots, backup/restore, and NagaDB dump imports
+- [ ] MySQL/MariaDB dump import and backup workflows
 
-- [x] pg_dump/pg_restore imports (custom format, concurrency cap, empty-target gate)
-- [x] Live import log streaming (`/v1/imports/:id/log`, password-scrubbed)
-- [x] Cancel running imports
+## MongoDB workflows
 
-## Platform
+- [x] Provision a database with an initial collection and managed database-scoped user, or adopt without modifying remote data/users
+- [x] Browse collections, collection statistics, indexes, and paginated Extended JSON documents
+- [x] Insert, replace, and delete documents; exact-match filters reject MongoDB query operators, and `_id` is immutable
+- [x] Create, update, rotate, reveal, and remove database-scoped users
+- [x] Full logical-copy branches of ordinary collections, documents, and indexes
+- [ ] MongoDB dump imports and backups
+- [ ] Branching of views and special collection types
 
-- [x] Notifications (in-app bell, browser push, org webhooks w/ HMAC)
-- [x] Webhook management UI (org settings)
-- [x] Audit log (all mutations + auth failures)
-- [x] Toasts for long ops (provision, branch, reset, deprovision)
-- [x] Light/dark theme
-- [x] Graphify architecture graph + AGENTS.md refresh rule
-- [x] Community edition (multi-org, no billing)
-- [x] Platform admin (/admin dashboard, registration gate)
-- [x] Admin org detail (members/servers/databases/usage/payments, rename, plan, trial extend)
-- [x] Manual billing (payments table, record payment, /admin/billing: plan counts, expiring trials, paid-until)
-- [x] Admin broadcast announcement (org-wide notification to every org)
-- [x] Maintenance mode (settings-gated 503 MAINTENANCE for non-admins, /v1/meta flag + web banner)
-- [x] Admin system page (process/memory/registry stats, table counts)
-- [x] Admin user sessions (list + revoke all)
-- [x] Tests (Vitest: shared + api, 42 tests)
-- [x] Drizzle-kit migration config + baseline
-- [ ] Postgres registry dialect (registry currently SQLite)
-- [ ] Integration tests (Testcontainers)
+## Redis workflows
 
-## Multi-engine (roadmap)
+- [x] Register an empty logical DB index or adopt a populated index; unregistering never deletes its keys
+- [x] Browse keys using cursor-based scans and bounded, type-specific previews
+- [x] Create string keys, edit string values while preserving TTL, and rename keys
+- [x] Run a request/response command console with database/server scope checks; destructive commands require confirmation
+- [ ] Redis ACL management, backups, and imports
+- [ ] A dedicated key-browser flush workflow; `FLUSHDB` and `FLUSHALL` are available only through the scoped, confirmed command console
 
-- [x] Engine dispatch (`engineFor`, capability flags in shared)
-- [x] MySQL/MariaDB adapter (full surface: dbs, users, grants, tables, SQL, ops)
-- [x] MongoDB adapter (server health/inventory, adopted databases, native document CRUD, managed database provisioning with database-scoped users, full logical-copy branches; imports gated)
-- [x] Redis adapter (logical DB registration/adoption, key browser, string create/edit/rename, scoped command console; no flush or ACL management)
-- [ ] ClickHouse adapter
-- [x] Engine selector in server registration
+## Platform, operations, and billing
+
+- [x] Audit history for operational/security events with plan-based retention
+- [x] In-app and browser notifications; organization webhooks use HMAC-SHA256 signatures
+- [x] Scheduled SQL maintenance jobs where supported; PostgreSQL backup jobs
+- [x] Platform-admin dashboard for organizations, users, servers, databases, payments, plans, audit, and system health
+- [x] Registration controls, default plan, maintenance mode/message, and organization-wide broadcasts
+- [x] Cloud-edition plan limits for servers, databases, seats, API keys, monthly imports, and audit retention; administrators can override plan limits
+- [x] New organizations receive a 14-day Business trial in the cloud edition
+- [x] Bakong KHQR checkout with optional automatic verification; operators can also record and manage manual payments
+- [x] Community edition is self-hosted, multi-organization, and disables billing/plan enforcement; the first registered user becomes platform admin if none exists
+- [ ] OIDC/SAML sign-in and audit-log export; plan metadata exists, but these product workflows are not implemented
+- [ ] Automatic recurring billing and general-purpose billing-provider integrations
+
+## Build and test status
+
+- [x] Vitest unit tests for shared packages and API behavior
+- [x] Opt-in real-server adapter integration suites for all five supported engines; each skips unless its test URL is configured
+- [ ] Testcontainers-based integration runner or mandatory database-backed test run in the default test command
+- [x] Drizzle SQLite config and baseline exist; application startup still uses the registry bootstrap DDL
+- [ ] PostgreSQL registry dialect and a production schema-migration rollout pipeline
+
+See [`docs/adapters/`](docs/adapters/README.md) for engine-specific semantics and [`docs/adapters/testing.md`](docs/adapters/testing.md) for the opt-in integration gate.

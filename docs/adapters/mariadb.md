@@ -7,11 +7,11 @@
 
 ## Resource model and support
 
-MariaDB is a distinct engine ID in the product registry, but it dispatches to the MySQL adapter. It uses the same physical database/user provisioning, grants, inventory, SQL/object browsing, and operational functions documented in [MySQL](mysql.md). Keep its product label and engine ID distinct while avoiding a duplicate implementation.
+MariaDB is a distinct engine ID in the product registry, but it dispatches to the MySQL adapter. It uses the same database/user provisioning, grants, inventory, SQL/object browsing, logical base-table branch operations, and operational functions documented in [MySQL](mysql.md). Keep its product label and engine ID distinct while avoiding a duplicate implementation.
 
 Compatibility depends on the MariaDB version and granted privileges. Test operations against the actual server rather than assuming all MySQL features or syntax behave identically.
 
-The current NagaDB import workflow is PostgreSQL-only. Do not present MySQL dump import, PostgreSQL snapshots, or PostgreSQL extensions as MariaDB features.
+Branches copy base-table definitions and optionally rows; they are not physical snapshots and do not promise to copy every server object. The current NagaDB backup and import workflows are PostgreSQL-only. Do not present MySQL dump import, PostgreSQL snapshots, or PostgreSQL extensions as MariaDB features.
 
 ## Connection
 

@@ -37,6 +37,8 @@ function mapMongoError(error: any): ApiError {
     return new ApiError(422, "AUTH_FAILED", "MongoDB credentials were rejected");
   if (code === 13 || error?.codeName === "Unauthorized")
     return new ApiError(422, "INSUFFICIENT_PRIVILEGE", "MongoDB credentials lack the privileges required for this operation");
+  if (["EAI_AGAIN", "ENOTFOUND"].includes(code))
+    return new ApiError(422, "SERVER_UNREACHABLE", "server hostname could not be resolved from the API runtime");
   if (
     error?.name === "MongoServerSelectionError" ||
     error?.name === "MongoNetworkError" ||

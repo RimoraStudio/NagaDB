@@ -58,7 +58,9 @@ function mapPgError(e: any): ApiError {
     return new ApiError(422, "SSL_UNSUPPORTED", "server does not support SSL — set sslmode=disable");
   if (e?.message?.includes("certificate") || code === "SELF_SIGNED_CERT_IN_CHAIN" || code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE")
     return new ApiError(422, "SSL_ERROR", "SSL certificate verification failed");
-  if (["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET"].includes(code) || e?.message?.includes("timeout"))
+  if (["EAI_AGAIN", "ENOTFOUND"].includes(code))
+    return new ApiError(422, "SERVER_UNREACHABLE", "server hostname could not be resolved from the API runtime");
+  if (["ECONNREFUSED", "ETIMEDOUT", "ECONNRESET"].includes(code) || e?.message?.includes("timeout"))
     return new ApiError(422, "SERVER_UNREACHABLE", "cannot connect to server");
   return new ApiError(500, "INTERNAL", e?.message ?? "postgres error");
 }

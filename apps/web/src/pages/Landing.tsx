@@ -29,11 +29,6 @@ import {
   siMariadb,
   siMongodb,
   siRedis,
-  siClickhouse,
-  siElasticsearch,
-  siApachecassandra,
-  siCockroachlabs,
-  siSqlite,
   type SimpleIcon,
 } from "simple-icons";
 
@@ -69,30 +64,20 @@ function Reveal({ children, className, delay = 0 }: { children: ReactNode; class
 
 /* ---------- data ---------- */
 
-const ENGINES: { name: string; kind: string; si?: SimpleIcon; icon?: LucideIcon }[] = [
-  { name: "PostgreSQL", kind: "relational", si: siPostgresql },
-  { name: "MySQL", kind: "relational", si: siMysql },
-  { name: "MariaDB", kind: "relational", si: siMariadb },
-  { name: "MongoDB", kind: "document", si: siMongodb },
-  { name: "Redis", kind: "cache", si: siRedis },
-  { name: "Valkey", kind: "cache", icon: Zap },
-  { name: "ClickHouse", kind: "analytics", si: siClickhouse },
-  { name: "Elasticsearch", kind: "search", si: siElasticsearch },
-  { name: "Cassandra", kind: "wide-column", si: siApachecassandra },
-  { name: "CockroachDB", kind: "distributed sql", si: siCockroachlabs },
-  { name: "SQLite", kind: "embedded", si: siSqlite },
-  { name: "SSH hosts", kind: "machines", icon: Terminal },
+const ENGINES: { name: string; si: SimpleIcon }[] = [
+  { name: "PostgreSQL", si: siPostgresql },
+  { name: "MySQL", si: siMysql },
+  { name: "MariaDB", si: siMariadb },
+  { name: "MongoDB", si: siMongodb },
+  { name: "Redis", si: siRedis },
 ];
 
 function EngineMark({ e }: { e: (typeof ENGINES)[number] }) {
-  if (e.si)
-    return (
-      <svg viewBox="0 0 24 24" role="img" aria-label={e.name} className="h-4 w-4" style={{ fill: `#${e.si.hex}` }}>
-        <path d={e.si.path} />
-      </svg>
-    );
-  const Icon = e.icon!;
-  return <Icon className="h-4 w-4 text-accent" />;
+  return (
+    <svg viewBox="0 0 24 24" role="img" aria-label={e.name} className="h-4 w-4" style={{ fill: `#${e.si.hex}` }}>
+      <path d={e.si.path} />
+    </svg>
+  );
 }
 
 function Spark({ points, className }: { points: number[]; className?: string }) {
@@ -120,8 +105,8 @@ function DashboardMock() {
     { label: "Audit Log", icon: ListChecks, active: false },
   ];
   const rows = [
-    { key: "acme-prod", db: "ndb_acme_prod_db", si: siPostgresql, size: "412 MB", status: "active", spark: [3, 5, 4, 7, 6, 9, 8, 11, 10, 12, 11, 14] },
-    { key: "cache-main", db: "ndb_cache_main_db", si: siRedis, size: "88 MB", status: "active", spark: [9, 8, 10, 9, 11, 12, 10, 13, 12, 14, 13, 15] },
+    { key: "prod-api", db: "ndb_prod_api_db", si: siPostgresql, size: "412 MB", status: "active", spark: [3, 5, 4, 7, 6, 9, 8, 11, 10, 12, 11, 14] },
+    { key: "cache-main", db: "Redis logical DB 0", si: siRedis, size: "1,204 keys", status: "active", spark: [9, 8, 10, 9, 11, 12, 10, 13, 12, 14, 13, 15] },
     { key: "reports", db: "ndb_reports_db", si: siPostgresql, size: "—", status: "importing", spark: [2, 2, 3, 3, 5, 4, 7, 9, 11, 12, 13, 14] },
   ];
   return (
@@ -217,58 +202,56 @@ const BENTO: {
   title: string;
   desc: string;
   span: string;
-  soon?: boolean;
 }[] = [
   {
     icon: Database,
-    title: "Provision in one click",
-    desc: "No shell sessions, no CREATE USER boilerplate. Pick a server, name a database, get it with a dedicated role and credentials. Done.",
+    title: "Engine-aware database lifecycle",
+    desc: "Provision or adopt SQL and MongoDB databases. Register Redis logical indexes without creating or deleting Redis databases.",
     span: "sm:col-span-2",
   },
   {
     icon: GitBranch,
-    title: "Instant branches",
-    desc: "Full, schema-only, or blank clones of any database. Reset, diff against the parent, tear down. Copy-on-write for humans.",
+    title: "Branches where supported",
+    desc: "PostgreSQL and MySQL/MariaDB support engine-specific SQL branches. MongoDB makes full logical copies of ordinary collections. PostgreSQL also has physical snapshots.",
     span: "",
   },
   {
     icon: Terminal,
     title: "SQL workbench",
-    desc: "Tabs, schema-aware autocomplete, formatting, saved queries, EXPLAIN plan trees, and export to CSV, JSON, or INSERT.",
+    desc: "For PostgreSQL, MySQL, and MariaDB: query tabs, schema-aware autocomplete, formatting, saved queries, EXPLAIN plans, and result export.",
     span: "",
   },
   {
     icon: Users,
     title: "Roles & grants",
-    desc: "Managed database users with read, read-write, or full levels. Per-table privileges in a checkbox matrix, rotated in one click.",
+    desc: "Manage SQL database users and grants where supported, including per-table privileges. MongoDB has database-scoped users.",
     span: "",
   },
   {
     icon: Activity,
-    title: "Live fleet metrics",
-    desc: "Connections, commits/s, CPU and memory sampled every minute and charted for 24h. No agent to install.",
+    title: "Engine-specific fleet health",
+    desc: "View connection, capacity, and health information exposed by each engine, with sampled history. No database agent to install.",
     span: "",
   },
   {
     icon: FileStack,
-    title: "Imports with live logs",
-    desc: "Point at a source URL and watch the engine-native restore stream in. Real-time logs, cancel anytime.",
+    title: "PostgreSQL imports with live logs",
+    desc: "Import from a PostgreSQL source URL or restore a supported dump/SQL file into an empty target. Follow logs and cancel a running import.",
     span: "",
   },
   {
     icon: Boxes,
-    title: "SSH host provisioning",
-    desc: "Point at any VPS and NagaDB spins up the database engine for you. Host metrics over SSH, no agent required.",
+    title: "SSH PostgreSQL provisioning",
+    desc: "Connect to a Linux host over SSH, then install or reuse Docker to run a PostgreSQL container. Host metrics are read over SSH.",
     span: "sm:col-span-2",
-    soon: true,
   },
 ];
 
 const STATS = [
-  { k: "7+", v: "database engines" },
-  { k: "0", v: "CLI commands needed" },
-  { k: "0", v: "credentials stored plaintext" },
-  { k: "100%", v: "of mutations audited" },
+  { k: "5", v: "supported database engines" },
+  { k: "3", v: "native data models" },
+  { k: "2", v: "deployment editions" },
+  { k: "REST", v: "API alongside the web UI" },
 ];
 
 const PLANS = [
@@ -282,7 +265,7 @@ const PLANS = [
     name: "Team",
     price: "$49/mo",
     tagline: "Small fleets",
-    items: ["5 servers", "200 databases", "10 seats", "10 API keys", "100 imports/mo", "Per-server key scoping", "90d audit retention"],
+    items: ["5 servers", "200 databases", "10 seats", "10 API keys", "100 imports/mo", "90d audit retention"],
   },
   {
     name: "Business",
@@ -294,17 +277,14 @@ const PLANS = [
       "2,000 databases",
       "50 seats",
       "Unlimited API keys & imports",
-      "5 concurrent imports",
-      "OIDC SSO",
-      "Audit export + webhooks",
       "365d audit retention",
     ],
   },
   {
     name: "Enterprise",
     price: "Custom",
-    tagline: "Unlimited scale",
-    items: ["Unlimited servers & databases", "Unlimited seats", "20 concurrent imports", "SAML SSO", "SLA + dedicated support"],
+    tagline: "For custom deployments",
+    items: ["Custom resource limits", "Custom pricing"],
   },
 ];
 
@@ -359,10 +339,10 @@ export function LandingPage() {
             Database control plane
           </div>
           <h1 className="text-[42px] font-semibold leading-[1.04] tracking-tight md:text-[60px]">
-            Database servers, <span className="text-accent">without the CLI.</span>
+            Five engines. <span className="text-accent">One control plane.</span>
           </h1>
           <p className="mt-5 max-w-md text-[15px] leading-relaxed text-muted">
-            Provision, rotate, and migrate across Postgres, MySQL, MongoDB, and more. Point and click, fully audited.
+            Connect PostgreSQL, MySQL, MariaDB, MongoDB, or Redis. Use the database workflows each engine actually supports, with organization-scoped access.
           </p>
           <div className="mt-8 flex items-center gap-3">
             <ShimmerButton
@@ -384,7 +364,7 @@ export function LandingPage() {
           <div className="mt-10 flex items-center gap-6 border-t border-border pt-5 font-mono text-[11px] text-faint">
             <span>docker compose up</span>
             <span>·</span>
-            <span>single binary</span>
+            <span>cloud or self-hosted</span>
             <span>·</span>
             <span>self-hosted</span>
           </div>
@@ -403,7 +383,7 @@ export function LandingPage() {
       <section className="border-y border-border bg-surface/30 py-10">
         <div className="mx-auto max-w-6xl px-6">
           <div className="mb-6 text-center font-mono text-[11px] uppercase tracking-[0.2em] text-faint">
-            Works with the engines you already run
+            Supported engines today
           </div>
           <div className="marquee-mask overflow-hidden">
             <div className="marquee flex w-max items-center">
@@ -438,8 +418,9 @@ export function LandingPage() {
       <section id="features" className="mx-auto max-w-6xl scroll-mt-16 px-6 pb-20 pt-6">
         <div className="mb-10 max-w-lg">
           <div className="mb-2 font-mono text-[11px] uppercase tracking-[0.15em] text-accent">Features</div>
-          <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">Everything a server fleet needs.</h2>
-          <p className="mt-2 text-[13.5px] text-muted">Databases, caches, analytics stores, and the machines underneath them.</p>
+          <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">One console, three data models.</h2>
+          <p className="mt-2 text-[13.5px] text-muted">Relational SQL, MongoDB documents, and Redis keyspaces, with capabilities kept specific to each engine.</p>
+          <p className="mt-2 text-[12px] leading-relaxed text-faint">Dump imports and backups are PostgreSQL-only. MySQL/MariaDB dump workflows, MongoDB dump imports, and Redis ACL management are not available yet.</p>
         </div>
         <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-2 lg:grid-cols-3">
           {BENTO.map((f, i) => (
@@ -449,11 +430,6 @@ export function LandingPage() {
                   <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface">
                     <f.icon className="h-4 w-4 text-accent" />
                   </div>
-                  {f.soon && (
-                    <span className="rounded bg-surface2 px-1.5 py-px font-mono text-[9px] uppercase tracking-wider text-faint">
-                      soon
-                    </span>
-                  )}
                 </div>
                 <div className="mt-4 text-[14px] font-medium">{f.title}</div>
                 <p className="mt-1.5 text-[12.5px] leading-relaxed text-muted">{f.desc}</p>
@@ -472,7 +448,7 @@ export function LandingPage() {
                 <span className="rounded bg-accent/10 px-2 py-0.5 text-[10px] text-accent">query.sql</span>
                 <span className="rounded px-2 py-0.5 text-[10px] text-faint">report.sql</span>
                 <span className="rounded px-2 py-0.5 text-[10px] text-faint">+</span>
-                <span className="ml-auto text-[10px] text-faint">EXPLAIN ANALYZE</span>
+                <span className="ml-auto text-[10px] text-faint">PostgreSQL · EXPLAIN ANALYZE</span>
               </div>
               <div className="space-y-1 p-4 leading-relaxed">
                 <div><span className="text-faint">1  </span><span className="text-accent">SELECT</span> date_trunc(<span className="text-warn">'day'</span>, created_at) <span className="text-accent">AS</span> day,</div>
@@ -500,13 +476,13 @@ export function LandingPage() {
           <div className="order-1 md:order-2">
             <div className="mb-2 font-mono text-[11px] uppercase tracking-[0.15em] text-accent">Workbench</div>
             <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">
-              A real SQL workbench, not a textarea.
+              SQL workbench for relational engines.
             </h2>
             <ul className="mt-5 space-y-3 text-[13.5px] text-muted">
               {[
                 "Query tabs per database, autosaved to your browser",
                 "Schema-aware autocomplete from live table metadata",
-                "EXPLAIN ANALYZE rendered as a collapsible plan tree",
+                "EXPLAIN plans rendered as a collapsible tree",
                 "Saved queries and history, one click to re-run",
                 "Results export to CSV, JSON, or INSERT statements",
               ].map((t) => (
@@ -530,10 +506,10 @@ export function LandingPage() {
             </h2>
             <ul className="mt-5 space-y-3 text-[13.5px] text-muted">
               {[
-                "AES-256-GCM encryption for every stored credential",
-                "Passwords shown exactly once at creation or rotation",
-                "Scoped API keys replace shared admin access",
-                "Auth failures and mutations written to the audit log",
+                "AES-256-GCM encryption for stored database and SSH credentials",
+                "Credential reveal is permission-gated and audited",
+                "API keys are hashed and can be scoped to resources",
+                "Organization, server, and database permissions",
               ].map((t) => (
                 <li key={t} className="flex items-start gap-2.5">
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
@@ -549,7 +525,7 @@ export function LandingPage() {
               </div>
               <div className="space-y-2">
                 {[
-                  ["database.provision", "acme-prod", "user:8f1…"],
+                  ["database.provision", "prod-api", "user:8f1…"],
                   ["dbuser.rotate", "reporting_ro", "client:2ab…"],
                   ["import.completed", "ndb_acme_prod_db", "system"],
                   ["auth.failed", "/v1/servers", "anon"],
@@ -571,10 +547,10 @@ export function LandingPage() {
         <div className="mb-12 max-w-lg">
           <div className="mb-2 font-mono text-[11px] uppercase tracking-[0.15em] text-accent">How it works</div>
           <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">
-            Everything the engine CLIs do. Without the terminal.
+            One place to manage what each engine exposes.
           </h2>
           <p className="mt-2 text-[13.5px] text-muted">
-            And when you do want to script it, the same operations are a REST call away.
+            Script supported operations through the same authenticated REST API.
           </p>
         </div>
         <div className="relative">
@@ -585,25 +561,25 @@ export function LandingPage() {
                 n: "01",
                 icon: Server,
                 t: "Connect a server",
-                d: "Paste a connection string. NagaDB tests connectivity and checks privileges before saving.",
+                d: "Enter connection details. NagaDB tests connectivity and probes capabilities where the engine supports it.",
               },
               {
                 n: "02",
                 icon: GitBranch,
-                t: "Provision databases",
-                d: "Name a key. Get an isolated database, dedicated user, and credentials in one click.",
+                t: "Provision or register resources",
+                d: "Create managed SQL or MongoDB resources, adopt existing databases, or map a Redis logical DB index.",
               },
               {
                 n: "03",
                 icon: FileStack,
-                t: "Migrate data in",
-                d: "Point at a source URL. Tracked import jobs stream dumps in, progress visible live.",
+                t: "Import PostgreSQL data",
+                d: "Import from a PostgreSQL source URL or restore a supported dump/SQL file into an empty target. Other engine import adapters are not available.",
               },
               {
                 n: "04",
                 icon: ListChecks,
-                t: "Operate & audit",
-                d: "Rotate creds, browse tables, kill sessions. Every action lands in the audit log.",
+                t: "Use native operations",
+                d: "Browse SQL tables, MongoDB documents, or Redis keys with the controls available for that engine.",
               },
             ].map((s, i) => (
               <Reveal key={s.n} delay={i * 120}>
@@ -631,25 +607,25 @@ export function LandingPage() {
         </div>
         <div className="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-3 lg:grid-cols-4">
           {[
-            "Table browser with inline edit",
-            "JSON cell validation",
-            "CSV import & export",
-            "Column & schema designer",
-            "DDL viewer per table",
-            "Views, functions, triggers, sequences",
-            "On-demand backups",
-            "Scheduled vacuum & analyze",
-            "Extension manager",
-            "Branch schema diff",
+            "SQL table browsing and row editing",
+            "MongoDB document CRUD and indexes",
+            "Redis key scan and string editing",
+            "SQL branches where adapter-supported",
+            "MongoDB logical-copy branches",
+            "PostgreSQL snapshots and revert",
+            "PostgreSQL backups and imports",
+            "Scheduled SQL maintenance where supported",
+            "PostgreSQL extension manager",
+            "SQL branch schema diff where supported",
             "Read-only server mode",
             "Environment tags",
-            "Per-table privilege grants",
-            "Credential rotation",
-            "Org webhooks (HMAC-signed)",
-            "Browser & in-app notifications",
-            "Scoped API keys",
-            "Multi-org accounts",
-            "Audit log with retention",
+            "Database user and grant management",
+            "Credential rotation and permission-gated reveal",
+            "HMAC-signed organization webhooks",
+            "In-app and browser notifications",
+            "Scoped API keys and resource permissions",
+            "Multi-organization accounts",
+            "Audit history with retention",
             "Light & dark themes",
           ].map((t) => (
             <div key={t} className="flex items-start gap-2 text-[12.5px] text-muted">
@@ -675,13 +651,14 @@ export function LandingPage() {
             </div>
             <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-3 lg:grid-cols-4">
               {[
-                "Unlimited branches & schema diff",
-                "SQL workbench with EXPLAIN",
-                "Table browser & CSV tools",
-                "Roles & per-table grants",
-                "On-demand backups",
-                "Live server metrics",
-                "Audit log & notifications",
+                "PostgreSQL backups, insights, and snapshots",
+                "SQL workbench for PostgreSQL, MySQL, and MariaDB",
+                "MongoDB document and user workflows",
+                "Redis key browser and command console",
+                "Table browser and CSV tools where supported",
+                "Database roles and grants where supported",
+                "Engine-specific server health and metrics",
+                "Audit history and notifications",
                 "Light & dark themes",
               ].map((t) => (
                 <div key={t} className="flex items-start gap-2 text-[12px] text-muted">
@@ -720,17 +697,23 @@ export function LandingPage() {
                       </li>
                     ))}
                   </ul>
-                  <Link
-                    {...cta}
-                    className={
-                      "mt-5 block rounded-md py-1.5 text-center text-[12px] font-medium transition-colors " +
-                      (p.featured
-                        ? "bg-accent text-accent-foreground hover:opacity-90"
-                        : "border border-border2 text-muted hover:border-faint hover:text-text")
-                    }
-                  >
-                    {p.name === "Enterprise" ? "Contact us" : "Get started"}
-                  </Link>
+                  {p.name === "Enterprise" ? (
+                    <div className="mt-5 rounded-md border border-border2 py-1.5 text-center text-[12px] text-muted">
+                      Custom plan
+                    </div>
+                  ) : (
+                    <Link
+                      {...cta}
+                      className={
+                        "mt-5 block rounded-md py-1.5 text-center text-[12px] font-medium transition-colors " +
+                        (p.featured
+                          ? "bg-accent text-accent-foreground hover:opacity-90"
+                          : "border border-border2 text-muted hover:border-faint hover:text-text")
+                      }
+                    >
+                      Get started
+                    </Link>
+                  )}
                 </div>
                 </MagicCard>
               </Reveal>
@@ -764,10 +747,10 @@ export function LandingPage() {
                   Ready when you are
                 </div>
                 <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">
-                  Put down the CLIs. Keep the power.
+                  Your databases stay yours. Their workflows get one home.
                 </h2>
                 <p className="mx-auto mt-3 max-w-md text-[14px] leading-relaxed text-muted">
-                  Sign up, connect any database engine or host, and provision your first isolated database in minutes.
+                  Connect one of five supported engines and use its database workflows from one place.
                 </p>
                 <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
                   <ShimmerButton
@@ -827,7 +810,7 @@ export function LandingPage() {
           <div className="flex items-center gap-2">
             <img src="/logo.png" alt="" className="h-4 w-4 object-contain" />
             <span className="text-[12px] font-medium">NagaDB</span>
-            <span className="font-mono text-[11px] text-faint">v0 · closed beta</span>
+            <span className="font-mono text-[11px] text-faint">PostgreSQL · MySQL · MariaDB · MongoDB · Redis</span>
             <span className="font-mono text-[11px] text-faint">by Rimora Studio</span>
           </div>
           <nav className="flex items-center gap-5 text-[12px] text-muted">

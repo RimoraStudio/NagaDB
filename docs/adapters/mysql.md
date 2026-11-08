@@ -11,9 +11,9 @@ NagaDB uses the same adapter for MySQL and MariaDB. A provisioned NagaDB databas
 
 ## Supported surface
 
-The adapter provides connectivity/capability probes, database and role inventory, database and user lifecycle operations, grants, table/schema/object browsing, row browsing and mutation, SQL execution, activity, and supported maintenance operations. Exact operations depend on server version and probed privileges.
+The adapter provides connectivity/capability probes, database and user inventory/lifecycle operations, grants, table/schema/object browsing, row browsing and mutation, SQL execution, activity, and supported maintenance operations. Exact operations depend on server version and probed privileges.
 
-The API import workflow is currently PostgreSQL-only. Do not advertise `mysqldump` import/export as an available NagaDB workflow until it is wired end-to-end. There is no PostgreSQL-style snapshot/branch guarantee for this adapter.
+MySQL branches are logical copies: full branches copy base-table definitions and rows, schema-only branches copy base-table definitions, and empty branches create an empty database. Reset and schema diff are available. This does not promise a complete copy of every server object and is not a physical snapshot. Backups, restore, and dump imports are not implemented; the API import workflow is PostgreSQL-only.
 
 ## Connection and security notes
 

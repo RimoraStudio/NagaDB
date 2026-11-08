@@ -69,7 +69,9 @@ function mapMyError(e: any): ApiError {
   if (code === "ER_NO_SUCH_TABLE" || errno === 1146) return new ApiError(404, "VALIDATION_ERROR", "table not found");
   if (e?.message?.includes("SSL") || e?.message?.includes("ssl") || code === "HANDSHAKE_SSL_ERROR")
     return new ApiError(422, "SSL_ERROR", "SSL connection failed");
-  if (["ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET", "EHOSTUNREACH"].includes(code) || e?.message?.includes("timeout"))
+  if (["EAI_AGAIN", "ENOTFOUND"].includes(code))
+    return new ApiError(422, "SERVER_UNREACHABLE", "server hostname could not be resolved from the API runtime");
+  if (["ECONNREFUSED", "ETIMEDOUT", "ECONNRESET", "EHOSTUNREACH"].includes(code) || e?.message?.includes("timeout"))
     return new ApiError(422, "SERVER_UNREACHABLE", "cannot connect to server");
   return new ApiError(500, "INTERNAL", e?.message ?? "mysql error");
 }

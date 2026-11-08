@@ -7,7 +7,7 @@
 
 ## Resource model
 
-The registered PostgreSQL server is a cluster endpoint. A NagaDB database resource maps to a physical PostgreSQL database and a NagaDB-managed login role. Provisioning creates the database and role, grants the role access, records encrypted credentials, and schedules the default daily backup job. Credentials are shown only during provisioning or rotation.
+The registered PostgreSQL server is a cluster endpoint. A NagaDB database resource maps to a physical PostgreSQL database and a NagaDB-managed login role. Provisioning creates the database and role, grants the role access, records encrypted credentials, and schedules the default daily backup job. Provisioning and rotation return the new password; later reveal is available only through the permission-gated reveal endpoint.
 
 Adoption registers an existing database and creates/grants a NagaDB-managed role; it does not create a new physical database. Database names are quoted and validated, while SQL values are parameterized.
 
@@ -18,7 +18,7 @@ Adoption registers an existing database and creates/grants a NagaDB-managed role
 - SQL console and the supported operation catalog.
 - Database provisioning, adoption, rename, deprovision, branches/snapshots, and managed database users, subject to probed server privileges.
 - PostgreSQL extensions and `pg_stat_database` / `pg_stat_statements` insights where available.
-- `pg_dump` / `pg_restore` imports, scheduled backups, and snapshot workflows.
+- `pg_dump` / `pg_restore` exports, imports, on-demand and scheduled backups, and physical snapshot workflows.
 
 Unsupported privileges are represented by capability flags; do not assume the configured account is a superuser.
 

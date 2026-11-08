@@ -4,6 +4,14 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.13.2] - 2026-11-08
+
+### Fixed
+- DNS lookup failures for registered database servers now return `SERVER_UNREACHABLE` instead of exposing raw resolver errors as `INTERNAL`.
+
+### Documentation
+- Aligned the README, feature checklist, adapter guides, and landing page with the implemented engine-specific capabilities and limitations.
+
 ## [1.13.1] - 2026-11-02
 
 ### Release

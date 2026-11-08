@@ -6,9 +6,9 @@ NagaDB groups engines by their native data model. A common control-plane shell d
 
 | Engine | Adapter module | Model | Resource semantics | Current surface |
 |---|---|---|---|---|
-| PostgreSQL | `apps/api/src/engine/postgres.ts` | Relational | NagaDB can provision a database and managed role | SQL, schemas, tables, operations, backups, snapshots, insights |
-| MySQL | `apps/api/src/engine/mysql.ts` | Relational | NagaDB can provision a database and managed role | SQL and relational inventory/operations supported by the adapter |
-| MariaDB | `apps/api/src/engine/mysql.ts` | Relational | Shares the MySQL adapter | Same adapter surface as MySQL |
+| PostgreSQL | `apps/api/src/engine/postgres.ts` | Relational | NagaDB can provision a database and managed role | SQL, schemas, tables, operations, SQL branches, backups, physical snapshots, insights |
+| MySQL | `apps/api/src/engine/mysql.ts` | Relational | NagaDB can provision a database and managed user | SQL and relational operations; logical full/schema-only/empty branches of base tables |
+| MariaDB | `apps/api/src/engine/mysql.ts` | Relational | Shares the MySQL adapter | Same adapter surface as MySQL, subject to MariaDB compatibility and privileges |
 | MongoDB | `apps/api/src/engine/mongodb.ts` | Document | Provisioning creates a DB/initial collection/user; adoption leaves remote data and users unchanged; branches are full logical copies | Collections, indexes, paginated Extended JSON documents, database-scoped users |
 | Redis | `apps/api/src/engine/redis.ts` | Key-value | Registration/adoption maps a NagaDB resource to a logical DB index; no Redis DB create/drop | Keyspace inventory, cursor scan, bounded previews, string writes, scoped command console |
 
