@@ -4,6 +4,17 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.13.3] - 2026-11-29
+
+### Improved
+- Table browsing no longer performs an exact row count on every page load; pagination uses a bounded page fetch and `hasMore`.
+
+### Security
+- Generated startup secrets are saved to private files instead of being printed to logs.
+
+### Release
+- Tightened environment-file handling, CI permissions, and release/deployment documentation.
+
 ## [1.13.2] - 2026-11-08
 
 ### Fixed
