@@ -1,5 +1,7 @@
 # NagaDB — SaaS Product Spec (Closed Source)
 
+> Historical planning draft. It predates the current self-hosted multi-organization edition and may not reflect current plans, features, or positioning. See the repository README and LICENSE for current information.
+
 Decision: **closed source, single codebase, SaaS-first.** No OSS edition. Orgs, RBAC, plans, and limits are native. `spec.md` remains the engine-level API spec — this file defines the product layer on top of it.
 
 ---

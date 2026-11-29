@@ -504,7 +504,7 @@ export class ServersService {
     id: string,
     dbName: string,
     table: string,
-    opts: { limit?: number; offset?: number; sort?: string; dir?: "asc" | "desc"; filters?: any[] },
+    opts: { limit?: number; offset?: number; sort?: string; dir?: "asc" | "desc"; filters?: any[]; includeTotal?: boolean },
   ) {
     const s = await this.get(orgId, id);
     const [schema, ...rest] = table.split(".");

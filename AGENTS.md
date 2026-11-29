@@ -1,6 +1,6 @@
 # NagaDB
 
-Closed-source, single-codebase multi-engine database control-plane SaaS with cloud and community editions. Orgs, RBAC, plans, and limits are native — everything is scoped by `org_id`.
+Source-available under the Business Source License 1.1; single-codebase, multi-engine database control-plane SaaS with cloud and self-hosted community editions. Orgs, RBAC, plans, and limits are native — everything is scoped by `org_id`.
 
 pnpm monorepo:
 - `apps/api` — NestJS 11 + Drizzle ORM + libsql/SQLite registry (swap to Postgres later via Drizzle dialect change; `pg` driver already used for managed servers)
@@ -16,11 +16,11 @@ pnpm monorepo:
 
 ## Env
 
-- `.env` (root + `apps/api`, loaded via dotenv): `NAGADB_SECRET_KEY` (64 hex, required — AES-256-GCM for stored creds), `SESSION_SECRET`, `SQLITE_PATH`, `IMPORT_CONCURRENCY`, `NAGADB_ADMIN_KEY` (optional bootstrap key; without it one is generated and printed once)
+- `.env` (root + `apps/api`, loaded via dotenv): `NAGADB_SECRET_KEY` (64 hex, AES-256-GCM for stored creds), `SESSION_SECRET`, `SQLITE_PATH`, `IMPORT_CONCURRENCY`, `NAGADB_ADMIN_KEY` (optional bootstrap key; if unset, generated and saved beside the registry database without logging its value)
 
 ## Editions
 
-- `NAGADB_EDITION=community` runs the self-hosted OSS build: the full multi-org product minus billing. `PlanService.assertCan` is a no-op and the web hides billing nav, plan cards/badges, pricing, and trial copy (via `GET /v1/meta` → `{edition}`). Org signup, multi-org accounts, and the org switcher work normally. Default (unset) is `cloud` — behavior unchanged.
+- `NAGADB_EDITION=community` runs the self-hosted edition: the full multi-org product minus billing. The current license is BSL 1.1, not an OSI-approved open-source license. `PlanService.assertCan` is a no-op and the web hides billing nav, plan cards/badges, pricing, and trial copy (via `GET /v1/meta` → `{edition}`). Org signup, multi-org accounts, and the org switcher work normally. Default (unset) is `cloud` — behavior unchanged.
 
 ## Platform admin
 
@@ -51,8 +51,8 @@ pnpm monorepo:
 
 ## Security invariants
 
-- Never return `adminPasswordEnc`/`dbPasswordEnc`/`keyHash`/`passwordHash`; never log passwords or full conn strings.
-- Secrets only via env. `.env` is gitignored; `.env.example` has the shape.
+- Never return `adminPasswordEnc`/`dbPasswordEnc`/`keyHash`/`passwordHash`; never log passwords, full conn strings, or raw generated keys.
+- Secrets are supplied via env or generated into private files in the data volume. `.env` is gitignored; `.env.example` has the shape.
 - Server delete rejected if non-deprovisioned databases remain; `pg_`/`nagadb_`-prefixed database keys refused.
 - MongoDB document writes require the database's `databases:write` scope and are rejected when the registered server is read-only; `_id` cannot be changed.
 

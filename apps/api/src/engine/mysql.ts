@@ -646,6 +646,7 @@ export async function listRows(
     sort?: string;
     dir?: "asc" | "desc";
     filters?: { col: string; op: string; value?: string }[];
+    includeTotal?: boolean;
   },
 ) {
   const sch = effSchema(schema, database);
@@ -674,15 +675,19 @@ export async function listRows(
         ? `ORDER BY ${qi(opts.sort)} IS NULL, ${qi(opts.sort)} ${opts.dir === "desc" ? "DESC" : "ASC"}`
         : "";
 
-    const countRows = await q(c, `SELECT count(*) AS total FROM ${qi(sch)}.${qi(table)} ${whereSql}`, params);
+    const countRows = opts.includeTotal
+      ? await q(c, `SELECT count(*) AS total FROM ${qi(sch)}.${qi(table)} ${whereSql}`, params)
+      : undefined;
     const [rows, fields] = await c.query(
-      `SELECT * FROM ${qi(sch)}.${qi(table)} ${whereSql} ${orderSql} LIMIT ${limit} OFFSET ${offset}`,
+      `SELECT * FROM ${qi(sch)}.${qi(table)} ${whereSql} ${orderSql} LIMIT ${limit + 1} OFFSET ${offset}`,
       params,
     );
+    const hasMore = (rows as any[]).length > limit;
     return {
       columns: (fields as mysql.FieldPacket[]).map((f) => f.name),
-      rows: rows as any[],
-      total: Number(countRows[0]?.total ?? 0),
+      rows: (rows as any[]).slice(0, limit),
+      total: countRows ? Number(countRows[0]?.total ?? 0) : undefined,
+      hasMore,
       limit,
       offset,
     };

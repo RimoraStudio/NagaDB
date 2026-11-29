@@ -7,7 +7,7 @@ services:
       # optional — auto-generated to /data/nagadb.key inside the volume if unset
       NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY:-}
       NAGADB_ADMIN_KEY: ${NAGADB_ADMIN_KEY:-}
-      # set to "community" for the self-hosted single-org, no-billing build
+      # set to "community" for the self-hosted multi-org, no-billing edition
       NAGADB_EDITION: ${NAGADB_EDITION:-cloud}
       SQLITE_PATH: /data/nagadb.db
       LOG_LEVEL: info

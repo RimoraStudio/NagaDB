@@ -3,12 +3,12 @@ FROM node:24-slim AS build
 WORKDIR /repo
 RUN corepack enable pnpm
 
-COPY pnpm-workspace.yaml package.json ./
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY packages/shared ./packages/shared
 COPY apps/api ./apps/api
 COPY apps/web ./apps/web
 
-RUN pnpm install --frozen-lockfile=false
+RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @nagadb/shared build && pnpm --filter @nagadb/api build && pnpm --filter @nagadb/web build
 RUN pnpm --filter @nagadb/api deploy --prod --legacy /out
 

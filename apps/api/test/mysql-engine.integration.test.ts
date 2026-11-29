@@ -43,4 +43,22 @@ describe.skipIf(!parsed)("MySQL engine integration", () => {
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toMatchObject({ id: 1, value: "adapter-ok" });
   });
+
+  it("fetches bounded pages without counting the table unless requested", async () => {
+    await engine.insertRows(conn, database, database, table, [
+      { id: 2, value: "two" },
+      { id: 3, value: "three" },
+    ]);
+    const page = await engine.listRows(conn, database, database, table, { limit: 2, sort: "id" });
+    expect(page.rows).toHaveLength(2);
+    expect(page.hasMore).toBe(true);
+    expect(page.total).toBeUndefined();
+
+    const counted = await engine.listRows(conn, database, database, table, {
+      limit: 2,
+      sort: "id",
+      includeTotal: true,
+    });
+    expect(counted.total).toBe(3);
+  });
 });

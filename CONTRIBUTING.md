@@ -6,7 +6,7 @@ Contributions are welcome — bug fixes, engine adapters, docs, and features.
 ## Setup
 
 ```bash
-cp .env.example .env          # set NAGADB_SECRET_KEY (64 hex chars)
+cp .env.example .env          # optionally set NAGADB_SECRET_KEY (64 hex chars)
 pnpm install
 pnpm --filter @nagadb/shared build
 pnpm dev                    # api :4100, web :4101

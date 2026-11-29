@@ -2392,7 +2392,6 @@ function TableDataView({
     placeholderData: (prev) => prev,
   });
 
-  const pages = data ? Math.max(1, Math.ceil(data.total / pageSize)) : 1;
   const setFilter = (i: number, patch: Partial<RowFilter>) =>
     setFilters((f) => f.map((x, j) => (j === i ? { ...x, ...patch } : x)));
 
@@ -2468,7 +2467,7 @@ function TableDataView({
     setExporting(format);
     try {
       const cols: string[] = data?.columns ?? columns;
-      const p = new URLSearchParams({ limit: String(Math.min(data?.total ?? pageSize, 10000)), offset: "0" });
+      const p = new URLSearchParams({ limit: "500", offset: "0", includeTotal: "1" });
       if (sort) p.set("sort", sort.col), p.set("dir", sort.dir);
       if (filters.length) p.set("filters", JSON.stringify(filters));
       const r = await get(
@@ -2626,7 +2625,7 @@ function TableDataView({
           <Upload className="h-3.5 w-3.5" />
         </Button>
         <span className="ml-auto font-mono text-[11px] text-faint">
-          {isFetching ? "loading…" : data ? `${data.total.toLocaleString()} rows` : ""}
+          {isFetching ? "loading…" : data ? `${data.rows.length} rows loaded` : ""}
         </span>
       </div>
 
@@ -2794,13 +2793,13 @@ function TableDataView({
             onChange={(v) => setPageSize(parseInt(v, 10))}
           />
           <div className="flex items-center gap-2">
-            <Button variant="ghost" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
+            <Button variant="ghost" disabled={page === 0 || isFetching} onClick={() => setPage((p) => p - 1)}>
               Prev
             </Button>
             <span className="font-mono text-[11px] text-muted">
-              {page + 1} / {pages}
+              Page {page + 1}
             </span>
-            <Button variant="ghost" disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)}>
+            <Button variant="ghost" disabled={!data?.hasMore || isFetching} onClick={() => setPage((p) => p + 1)}>
               Next
             </Button>
           </div>

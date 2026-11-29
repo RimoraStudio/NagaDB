@@ -895,6 +895,7 @@ export async function listRows(
     sort?: string;
     dir?: "asc" | "desc";
     filters?: { col: string; op: string; value?: string }[];
+    includeTotal?: boolean;
   },
 ) {
   if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "bad identifier");
@@ -930,18 +931,22 @@ export async function listRows(
           ? `ORDER BY ${quoteIdent(opts.sort)} ${opts.dir === "desc" ? "DESC" : "ASC"} NULLS LAST`
           : "";
 
-      const { rows: countRows } = await c.query(
-        `SELECT count(*)::int AS total FROM ${quoteIdent(schema)}.${quoteIdent(table)} ${whereSql}`,
+      const countRows = opts.includeTotal
+        ? await c.query(
+            `SELECT count(*)::int AS total FROM ${quoteIdent(schema)}.${quoteIdent(table)} ${whereSql}`,
+            params,
+          )
+        : undefined;
+      const { rows: pageRows, fields } = await c.query(
+        `SELECT * FROM ${quoteIdent(schema)}.${quoteIdent(table)} ${whereSql} ${orderSql} LIMIT ${limit + 1} OFFSET ${offset}`,
         params,
       );
-      const { rows, fields } = await c.query(
-        `SELECT * FROM ${quoteIdent(schema)}.${quoteIdent(table)} ${whereSql} ${orderSql} LIMIT ${limit} OFFSET ${offset}`,
-        params,
-      );
+      const hasMore = pageRows.length > limit;
       return {
         columns: fields.map((f) => f.name),
-        rows,
-        total: countRows[0]?.total ?? 0,
+        rows: pageRows.slice(0, limit),
+        total: countRows?.rows[0]?.total,
+        hasMore,
         limit,
         offset,
       };

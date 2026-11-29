@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { config } from "../config.js";
+import { persistStartupSecret } from "./startup-secret.js";
 
 const ALG = "aes-256-gcm";
 let cachedKey: Buffer | null = null;
@@ -13,10 +14,7 @@ function persistedKey(): string {
     if (existing) return existing;
   } catch {}
   const generated = randomBytes(32).toString("hex");
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, generated, { mode: 0o600 });
-  console.warn(`NAGADB_SECRET_KEY not set — generated one: ${generated}`);
-  console.warn(`Persisted to ${file}. To move it to env, set NAGADB_SECRET_KEY to the value above and delete the file.`);
+  persistStartupSecret("NAGADB_SECRET_KEY", file, generated);
   return generated;
 }
 

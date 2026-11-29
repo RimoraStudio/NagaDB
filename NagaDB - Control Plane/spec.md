@@ -1,5 +1,7 @@
 # NagaDB — Specification (Open Source)
 
+> Historical planning draft. It describes an earlier PostgreSQL-only product and proposed AGPLv3 licensing; neither describes the current multi-engine product or its BSL 1.1 license. See the repository README and LICENSE for current information.
+
 Open-source control plane for Postgres fleets. Register servers, create databases and roles, provision isolated per-database access, import data, and control who can do what — from one dashboard and API. Db-per-database provisioning is the flagship flow, but every primitive (databases, users, imports) works standalone for general database management.
 
 NagaDB runs standalone (built-in dashboard) or headless (integration-only, driven by an external platform's API). Fully standalone: no org model, no multi-tenancy of the control plane itself. The commercial product is a separate private codebase (see `product.md`).

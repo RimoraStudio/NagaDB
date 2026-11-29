@@ -412,6 +412,7 @@ export class ServersController {
     @Query("sort") sort?: string,
     @Query("dir") dir?: string,
     @Query("filters") filters?: string,
+    @Query("includeTotal") includeTotal?: string,
   ) {
     let parsed: any[] = [];
     try {
@@ -425,6 +426,7 @@ export class ServersController {
       sort,
       dir: dir === "desc" ? "desc" : "asc",
       filters: Array.isArray(parsed) ? parsed.slice(0, 20) : [],
+      includeTotal: includeTotal === "1",
     });
   }
 

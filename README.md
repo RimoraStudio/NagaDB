@@ -247,7 +247,7 @@ login) stay up; admins keep full access.
 ### Development
 
 ```bash
-cp .env.example .env          # set NAGADB_SECRET_KEY (64 hex chars)
+cp .env.example .env          # optionally set NAGADB_SECRET_KEY (64 hex chars)
 pnpm install
 pnpm --filter @nagadb/shared build
 pnpm dev
@@ -272,8 +272,10 @@ use the same MongoDB seed and registration script. See
 [`showcase/README.md`](./showcase/README.md). The standalone local Postgres helper is
 also available with `pnpm db:start`.
 
-On first boot an admin key is generated and printed once unless
-`NAGADB_ADMIN_KEY` is set. Sign up at `/login` to create your first org.
+If `NAGADB_ADMIN_KEY` is unset, first boot generates a bootstrap key and saves it
+to `nagadb-admin.key` beside the registry database; the key is never printed to
+logs. Retrieve it securely, then set `NAGADB_ADMIN_KEY` and remove the file.
+Sign up at `/login` to create your first org.
 
 ### Self-hosted (community edition)
 
@@ -295,7 +297,7 @@ docker compose up -d   # single image serving API + built web app
 | Variable | Description |
 |---|---|
 | `PORT` | API port (default `4100`) |
-| `NAGADB_SECRET_KEY` | **Required.** 64-char hex, AES-256-GCM key for stored credentials |
+| `NAGADB_SECRET_KEY` | Optional 64-char hex AES-256-GCM key; if unset, generated and saved as `nagadb.key` beside the registry database |
 | `SESSION_SECRET` | Session signing secret |
 | `SQLITE_PATH` | Registry DB path (default `./data/nagadb.db`) |
 | `NAGADB_ADMIN_KEY` | Optional bootstrap admin API key |
@@ -362,8 +364,7 @@ curl -X POST http://localhost:4100/v1/databases/billing/branch \
 
 ## Docs
 
-- [`NagaDB - Control Plane/spec.md`](./NagaDB%20-%20Control%20Plane/spec.md) — product & API specification
-- [`NagaDB - Control Plane/product.md`](./NagaDB%20-%20Control%20Plane/product.md) — product positioning
+- [`NagaDB - Control Plane/spec.md`](./NagaDB%20-%20Control%20Plane/spec.md) and [`product.md`](./NagaDB%20-%20Control%20Plane/product.md) — historical planning documents; they do not describe the current product or license
 - [`FEATURES.md`](./FEATURES.md) — feature checklist
 - [`AGENTS.md`](./AGENTS.md) — architecture invariants for contributors/agents
 - [`docs/adapters/README.md`](./docs/adapters/README.md) — adapter support matrix and engine-specific guides

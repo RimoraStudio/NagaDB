@@ -24,6 +24,7 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
   const existingSequence = `managed_permissions_existing_seq_${suffix}`;
   const futureTable = `managed_permissions_future_${suffix}`;
   const futureSequence = `managed_permissions_future_seq_${suffix}`;
+  const paginationTable = `table_rows_pagination_${suffix}`;
   let ownerClient: Client | undefined;
   let migrationClient: Client | undefined;
   let engine: typeof import("../src/engine/postgres");
@@ -48,6 +49,8 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
     await engine.grantTablePrivileges(conn!, database, role, "all");
     await migrationClient.query(`CREATE TABLE public.${futureTable} (id integer, value text)`);
     await migrationClient.query(`CREATE SEQUENCE public.${futureSequence}`);
+    await migrationClient.query(`CREATE TABLE public.${paginationTable} (id integer PRIMARY KEY, value text)`);
+    await migrationClient.query(`INSERT INTO public.${paginationTable} VALUES (1, 'one'), (2, 'two'), (3, 'three')`);
     ownerClient = new Client({
       host: conn!.host,
       port: conn!.port,
@@ -85,6 +88,25 @@ describe.skipIf(!testUrl)("PostgreSQL engine integration", () => {
     } finally {
       await admin.end();
     }
+  });
+
+  it("fetches a bounded page without counting the table unless requested", async () => {
+    const page = await engine.listRows(conn!, database, "public", paginationTable, {
+      limit: 2,
+      sort: "id",
+      dir: "asc",
+    });
+    expect(page.rows.map((row: any) => row.id)).toEqual([1, 2]);
+    expect(page.hasMore).toBe(true);
+    expect(page.total).toBeUndefined();
+
+    const counted = await engine.listRows(conn!, database, "public", paginationTable, {
+      limit: 2,
+      sort: "id",
+      dir: "asc",
+      includeTotal: true,
+    });
+    expect(counted.total).toBe(3);
   });
 
   it("allows the generated role to create, alter, and drop its own objects", async () => {

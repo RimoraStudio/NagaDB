@@ -1,12 +1,13 @@
 import "reflect-metadata";
-import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module.js";
 import { config } from "./config.js";
 import { migrate, db, schema } from "./registry/db.js";
 import { hashPassword } from "./common/crypto.js";
+import { persistStartupSecret } from "./common/startup-secret.js";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 
@@ -42,8 +43,17 @@ async function bootstrapKey() {
     .onConflictDoNothing()
     .returning();
   const orgId = sysOrg?.id ?? (await db.select().from(schema.orgs).where(eq(schema.orgs.slug, "system")).limit(1))[0].id;
-  const raw = config.adminKey ?? `ndb_${randomBytes(24).toString("base64url")}`;
-  if (!config.adminKey) console.log(`bootstrap admin key (shown once): ${raw}`);
+  let raw = config.adminKey;
+  if (!raw) {
+    const file = join(dirname(config.sqlitePath), "nagadb-admin.key");
+    try {
+      raw = readFileSync(file, "utf8").trim();
+    } catch {}
+    if (!raw) {
+      raw = `ndb_${randomBytes(24).toString("base64url")}`;
+      persistStartupSecret("NAGADB_ADMIN_KEY", file, raw);
+    }
+  }
   await db.insert(schema.apiClients).values({
     id: randomUUID(),
     orgId,
