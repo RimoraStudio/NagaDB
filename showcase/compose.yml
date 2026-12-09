@@ -3,11 +3,11 @@ services:
     build:
       context: ..
       args:
-        NAGADB_VERSION: 1.16.0
+        NAGADB_VERSION: 1.16.1
     ports:
       - "127.0.0.1:${NAGADB_DEMO_APP_PORT:-14100}:4100"
     environment:
-      NAGADB_VERSION: 1.16.0
+      NAGADB_VERSION: 1.16.1
       NAGADB_EDITION: cloud
       NAGADB_SECRET_KEY: ${NAGADB_SECRET_KEY}
       SESSION_SECRET: ${SHOWCASE_SESSION_SECRET}

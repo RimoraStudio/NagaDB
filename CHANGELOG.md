@@ -4,6 +4,11 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-09
+
+### Fixed
+- Tables created through NagaDB's table designer are now owned by the database's managed role instead of the admin (`postgres`) account, matching adopted/provisioned ownership. MySQL/MariaDB have no object ownership and are unchanged.
+
 ## [1.16.0] - 2026-12-09
 
 ### Added
