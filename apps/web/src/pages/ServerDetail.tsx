@@ -14,6 +14,7 @@ import { del, get, patch, post } from "../api";
 import { Badge, Button, Card, Confirm, Empty, Field, Input, Modal, Select, SkeletonRows, StatusDot, Table } from "../components/ui";
 import { EngineIcon, engineIconFor } from "./Servers";
 import { useCan } from "../perm";
+import { managedDbKey } from "@nagadb/shared";
 import { RedisBrowser } from "./RedisBrowser";
 
 const RedisOverview = lazy(() => import("./RedisManager").then((module) => ({ default: module.RedisOverview })));
@@ -2326,7 +2327,8 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
   const qc = useQueryClient();
   const canWrite = useCan("databases:write", { serverId: server.id });
   const isMongo = server.engine === "mongodb";
-  const user = managed?.user ?? d.owner;
+  const recoveredKey = managedDbKey(d.name);
+  const user = managed?.user ?? (recoveredKey ? `ndb_${recoveredKey}_user` : d.owner);
   const connStr = isMongo
     ? `mongodb://${server.host}:${server.port}/${d.name}?authSource=admin`
     : `postgres://${user}:<password>@${server.host}:${server.port}/${d.name}?sslmode=${server.ssl}`;
@@ -2374,6 +2376,14 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
           </div>
         </div>
 
+        {recoveredKey && !managed && (
+          <div className="rounded-md border border-accent/25 bg-accent/5 px-3 py-2 text-[12px] text-muted">
+            Previously managed by NagaDB as <span className="font-mono text-accent">{recoveredKey}</span>. Adopting reuses the
+            existing <span className="font-mono">ndb_{recoveredKey}_user</span> credential and resets its password — no duplicate
+            role is created.
+          </div>
+        )}
+
         {isMongo ? (
           <div className="grid grid-cols-1 gap-x-4 gap-y-2 font-mono text-[12px] sm:grid-cols-2">
             <Row k="engine" v="MongoDB" />
@@ -2401,15 +2411,17 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
         {adoptCreds && (
           <div className="rounded-md border border-accent/25 bg-accent/5 p-3">
             <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent">
-              {isMongo ? `Adopted as ${adoptCreds.key}.` : `Adopted as ${adoptCreds.key}. Password shown once.`}
+              {adoptCreds.recovered ? `Recovered as ${adoptCreds.key}.` : `Adopted as ${adoptCreds.key}.`}
+              {adoptCreds.user ? " Password shown once." : ""}
             </div>
-            {isMongo ? (
-              <p className="text-[11px] text-muted">No data or MongoDB users were changed. The collection/document explorer is now available.</p>
-            ) : (
+            {adoptCreds.user ? (
               <code className="block break-all font-mono text-[11px] text-muted">
-                postgres://{adoptCreds.user}:{adoptCreds.password}@{adoptCreds.host}:{adoptCreds.port}/
-                {adoptCreds.database}?sslmode={adoptCreds.ssl}
+                {isMongo
+                  ? `mongodb://${adoptCreds.user}:${adoptCreds.password}@${server.host}:${server.port}/${d.name}?authSource=${d.name}`
+                  : `postgres://${adoptCreds.user}:${adoptCreds.password}@${adoptCreds.host}:${adoptCreds.port}/${adoptCreds.database}?sslmode=${adoptCreds.ssl}`}
               </code>
+            ) : (
+              <p className="text-[11px] text-muted">No data or MongoDB users were changed. The collection/document explorer is now available.</p>
             )}
           </div>
         )}
@@ -2421,9 +2433,13 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
           {!managed && !adoptCreds && (
             <Confirm
               title={`Adopt ${d.name}?`}
-              desc={isMongo
-                ? `Registers ${d.name} for NagaDB's document browser. Existing MongoDB users and data are untouched.`
-                : `Creates a dedicated ndb_* role with full privileges on ${d.name} and registers it as managed. Data is untouched.`}
+              desc={
+                recoveredKey
+                  ? `Reuses the existing ndb_${recoveredKey}_user account, resets its password and grants it full privileges on ${d.name}. Data is untouched.`
+                  : isMongo
+                    ? `Registers ${d.name} for NagaDB's document browser. Existing MongoDB users and data are untouched.`
+                    : `Creates a dedicated ndb_* role with full privileges on ${d.name} and registers it as managed. Data is untouched.`
+              }
               confirmLabel="Adopt"
               onConfirm={() => adopt.mutate()}
               trigger={

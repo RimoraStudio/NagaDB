@@ -10,6 +10,7 @@ import {
   DATABASE_KEY_RE,
   DB_IDENT_RE,
   IDENT_RE,
+  managedDbKey,
   nameKey,
   parseCapabilities,
   redisCommandPolicy,
@@ -292,8 +293,15 @@ export class DatabasesService {
         throw new ApiError(422, "VALIDATION_ERROR", "Redis database must be a numeric logical database index");
       await redis.inspectDatabase(conn, Number(dbName));
     }
+    // A database left behind by an earlier NagaDB install is named
+    // ndb_<key>_db with a matching ndb_<key>_user login. Accept those names so
+    // the server can be re-adopted after a reinstall instead of refusing them.
+    const recoveredKey = server.engine === "redis" ? null : managedDbKey(dbName);
     const identOk = server.engine === "postgres" ? DB_IDENT_RE.test(dbName) : IDENT_RE.test(dbName);
-    if ((server.engine !== "redis" && !identOk) || low.startsWith("ndb_") || low.startsWith("nagadb_") || low.startsWith("pg_"))
+    if (
+      (server.engine !== "redis" && !identOk) ||
+      (recoveredKey === null && (low.startsWith("ndb_") || low.startsWith("nagadb_") || low.startsWith("pg_")))
+    )
       throw new ApiError(422, "VALIDATION_ERROR", "cannot adopt this database name");
 
     if (server.engine !== "redis") {
@@ -307,7 +315,7 @@ export class DatabasesService {
       .where(and(eq(schema.databases.orgId, orgId), eq(schema.databases.serverId, serverId), eq(schema.databases.database, dbName)));
     if (dup && dup.status !== "deprovisioned") throw new ApiError(409, "DATABASE_EXISTS", "already managed");
 
-    const nk = nameKey(server.engine === "redis" ? requestedKey ?? `redis-db-${dbName}` : dbName).slice(0, 30);
+    const nk = nameKey(server.engine === "redis" ? requestedKey ?? `redis-db-${dbName}` : recoveredKey ?? dbName).slice(0, 30);
     const [keyClash] = await db
       .select()
       .from(schema.databases)
@@ -341,15 +349,30 @@ export class DatabasesService {
     }
 
     if (server.engine === "mongodb" || server.engine === "redis") {
+      const password = newPassword();
+      // A database left behind by an earlier install already has its
+      // ndb_<key>_user account. Reuse it so the recovered database keeps a
+      // single credential instead of being registered as unmanaged.
+      let dbUser = "";
+      if (server.engine === "mongodb" && recoveredKey && !server.readOnly) {
+        const candidate = `ndb_${recoveredKey}_user`;
+        try {
+          await mongo.ensureUser(conn, dbName, candidate, password, "readwrite");
+          dbUser = candidate;
+        } catch {
+          // Leave dbUser empty rather than store a password that was never
+          // applied to the account; the database still gets registered.
+        }
+      }
       const values = {
         key,
         nameKey: registryNameKey,
         serverId,
         database: dbName,
-        dbUser: "",
-        // The registry requires an encrypted value, but MongoDB databases do not
-        // receive a synthetic per-database credential during adoption.
-        dbPasswordEnc: encrypt(newPassword()),
+        dbUser,
+        // The registry requires an encrypted value. Redis, and adopted MongoDB
+        // databases without a recovered user, have no usable registry credential.
+        dbPasswordEnc: encrypt(password),
         status: "active" as const,
         parentId: null,
         createdAt: new Date(),
@@ -359,7 +382,16 @@ export class DatabasesService {
       } else {
         await db.insert(schema.databases).values({ id: randomUUID(), orgId, ...values });
       }
-      return { key, serverId, database: dbName, status: "active", engine: server.engine };
+      return {
+        key,
+        serverId,
+        database: dbName,
+        status: "active",
+        engine: server.engine,
+        user: dbUser || undefined,
+        password: dbUser ? password : undefined,
+        recovered: !!recoveredKey,
+      };
     }
 
     assertCapability(server, "manageRoles", "create roles");
@@ -399,7 +431,7 @@ export class DatabasesService {
       throw e;
     }
 
-    return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl };
+    return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl, recovered: !!recoveredKey };
   }
 
   async list(orgId: string, filter: { serverId?: string; status?: string; branches?: boolean }) {

@@ -9,7 +9,7 @@
 
 The registered PostgreSQL server is a cluster endpoint. A NagaDB database resource maps to a physical PostgreSQL database and a NagaDB-managed login role. Provisioning creates the database and role, grants the role access, records encrypted credentials, and schedules the default daily backup job. Provisioning and rotation return the new password; later reveal is available only through the permission-gated reveal endpoint.
 
-Adoption registers an existing database and creates/grants a NagaDB-managed role; it does not create a new physical database. Database names are quoted and validated, while SQL values are parameterized.
+Adoption registers an existing database and creates/grants a NagaDB-managed role; it does not create a new physical database. A database left behind by an earlier NagaDB install (`ndb_<key>_db`) is recognised on re-adoption, restoring its original key and reusing its `ndb_<key>_user` role instead of creating a duplicate. Database names are quoted and validated, while SQL values are parameterized.
 
 ## Supported surface
 

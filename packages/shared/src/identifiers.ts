@@ -19,6 +19,19 @@ export const DB_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,62}$/;
  */
 export const OBJ_NAME_RE = /^[^\x00"]{1,63}$/;
 
+/**
+ * NagaDB names the databases it provisions `ndb_<key>_db` and their login
+ * `ndb_<key>_user`. Recognising that shape lets a fresh install re-adopt a
+ * server it used to manage: restore the original key and reuse the existing
+ * credential instead of creating a duplicate `ndb_ndb_<key>_db_user` role.
+ */
+export const MANAGED_DB_NAME_RE = /^ndb_([a-z][a-z0-9_]{0,29})_db$/;
+
+/** If `name` looks like a NagaDB-provisioned database, return its original key. */
+export function managedDbKey(name: string): string | null {
+  return MANAGED_DB_NAME_RE.exec(name)?.[1] ?? null;
+}
+
 /** key → identifier-safe form: lowercase, - . and space → _ */
 export function nameKey(key: string): string {
   return key.toLowerCase().replace(/[-\s.]/g, "_");

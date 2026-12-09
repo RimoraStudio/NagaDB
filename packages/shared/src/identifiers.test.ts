@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, OBJ_NAME_RE, nameKey, quoteDbIdent, quoteIdent } from "./identifiers";
+import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, OBJ_NAME_RE, managedDbKey, nameKey, quoteDbIdent, quoteIdent } from "./identifiers";
 
 describe("nameKey", () => {
   it("lowercases and replaces dashes, dots and spaces with underscores", () => {
@@ -7,6 +7,20 @@ describe("nameKey", () => {
     expect(nameKey("PROD")).toBe("prod");
     expect(nameKey("a-b c_d")).toBe("a_b_c_d");
     expect(nameKey("MRTJC-Mr.HR")).toBe("mrtjc_mr_hr");
+  });
+});
+
+describe("managedDbKey", () => {
+  it("recovers the key from a NagaDB-provisioned database name", () => {
+    expect(managedDbKey("ndb_orders_db")).toBe("orders");
+    expect(managedDbKey("ndb_my_shop_db")).toBe("my_shop");
+    expect(managedDbKey(`ndb_${"x".repeat(30)}_db`)).toBe("x".repeat(30));
+  });
+
+  it("ignores names NagaDB did not provision", () => {
+    for (const n of ["orders", "ndb_orders", "ndb_orders_db_backup", "ndb__db", "ndb_snap_cap_x", "xdb_orders_db", "ndb_Orders_db"]) {
+      expect(managedDbKey(n), n).toBeNull();
+    }
   });
 });
 
