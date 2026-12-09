@@ -4,6 +4,16 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.15.1] - 2026-12-09
+
+### Fixed
+- Adoption rejections now name the database and say why: invalid identifier, NagaDB snapshot/rollback internals, reserved prefix, or a NagaDB-managed name that needs 1.15.0+ to re-adopt.
+- The in-app changelog falls back to the newest released notes when the running dev build's version has no section.
+- `FEATURES.md` version aligned to the current release.
+
+### Changed
+- The published compose uses `ghcr.io/rimorastudio/nagadb:${NAGADB_VERSION:-latest}`, so upgrades no longer require editing the image line; `release/README.md` documents the pinned-tag behaviour.
+
 ## [1.15.0] - 2026-12-09
 
 ### Added
