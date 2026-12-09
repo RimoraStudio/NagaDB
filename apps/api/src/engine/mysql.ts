@@ -227,6 +227,11 @@ export async function grantDb(conn: ServerConn, database: string, role: string) 
   });
 }
 
+/** MySQL has no object ownership; this is the same privilege grant as grantDb. */
+export async function grantDbPrivileges(conn: ServerConn, database: string, role: string) {
+  return grantDb(conn, database, role);
+}
+
 const LEVEL_PRIVS: Record<string, string> = {
   read: "SELECT",
   readwrite: "SELECT, INSERT, UPDATE, DELETE",

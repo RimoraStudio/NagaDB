@@ -32,6 +32,19 @@ export function managedDbKey(name: string): string | null {
   return MANAGED_DB_NAME_RE.exec(name)?.[1] ?? null;
 }
 
+/**
+ * Next free managed role name for a database key. Used when an operator adopts a
+ * database but wants to keep the previous owner account untouched.
+ */
+export function nextManagedRoleName(nk: string, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  for (let i = 2; i <= 50; i++) {
+    const name = `ndb_${nk}_u${i}`;
+    if (!used.has(name)) return name;
+  }
+  throw new Error(`no free managed role name for ${nk}`);
+}
+
 /** key → identifier-safe form: lowercase, - . and space → _ */
 export function nameKey(key: string): string {
   return key.toLowerCase().replace(/[-\s.]/g, "_");

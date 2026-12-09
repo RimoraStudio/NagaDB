@@ -12,6 +12,7 @@ import {
   IDENT_RE,
   managedDbKey,
   nameKey,
+  nextManagedRoleName,
   parseCapabilities,
   redisCommandPolicy,
   type MongoCreateIndexInput,
@@ -280,10 +281,12 @@ export class DatabasesService {
     };
   }
 
-  async adopt(orgId: string, serverId: string, dbName: string, requestedKey?: string) {
+  async adopt(orgId: string, serverId: string, dbName: string, requestedKey?: string, credentialMode?: string) {
     const server = await this.resolveServer(orgId, serverId);
     const conn = connOf(server);
 
+    if (credentialMode !== undefined && credentialMode !== "reuse" && credentialMode !== "new")
+      throw new ApiError(422, "VALIDATION_ERROR", "credentialMode must be \"reuse\" or \"new\"");
     if (requestedKey && (server.engine !== "redis" || !DATABASE_KEY_RE.test(requestedKey)))
       throw new ApiError(422, "VALIDATION_ERROR", "custom adoption keys are supported only for Redis and must be valid database keys");
 
@@ -306,6 +309,10 @@ export class DatabasesService {
       throw new ApiError(422, "VALIDATION_ERROR", `cannot adopt "${dbName}": NagaDB-managed names must look like ndb_<key>_db. Upgrade to 1.15.0+ to re-adopt them.`);
     if (recoveredKey === null && (low.startsWith("nagadb_") || low.startsWith("pg_")))
       throw new ApiError(422, "VALIDATION_ERROR", `cannot adopt "${dbName}": reserved database prefix`);
+    // "reuse" resets the existing ndb_<key>_user password; "new" leaves that
+    // account (and any app using it) untouched and creates a separate owner.
+    const mode: "reuse" | "new" =
+      credentialMode === "new" || credentialMode === "reuse" ? credentialMode : recoveredKey ? "reuse" : "new";
 
     if (server.engine !== "redis") {
       const onServer = await engineFor(server.engine).listDatabases(conn);
@@ -354,17 +361,31 @@ export class DatabasesService {
     if (server.engine === "mongodb" || server.engine === "redis") {
       const password = newPassword();
       // A database left behind by an earlier install already has its
-      // ndb_<key>_user account. Reuse it so the recovered database keeps a
-      // single credential instead of being registered as unmanaged.
+      // ndb_<key>_user account. Reuse + reset it, or (credentialMode "new")
+      // create a separate role and leave the old account untouched.
       let dbUser = "";
       if (server.engine === "mongodb" && recoveredKey && !server.readOnly) {
-        const candidate = `ndb_${recoveredKey}_user`;
-        try {
-          await mongo.ensureUser(conn, dbName, candidate, password, "readwrite");
-          dbUser = candidate;
-        } catch {
-          // Leave dbUser empty rather than store a password that was never
-          // applied to the account; the database still gets registered.
+        if (mode === "reuse") {
+          const candidate = `ndb_${recoveredKey}_user`;
+          try {
+            await mongo.ensureUser(conn, dbName, candidate, password, "readwrite");
+            dbUser = candidate;
+          } catch {
+            // Leave dbUser empty rather than store a password that was never
+            // applied to the account; the database still gets registered.
+          }
+        } else {
+          for (let i = 2; i <= 20 && !dbUser; i++) {
+            const candidate = `ndb_${recoveredKey}_u${i}`;
+            try {
+              await mongo.createUser(conn, dbName, candidate, password, "readwrite");
+              dbUser = candidate;
+            } catch (e) {
+              const code = (e as { code?: number; codeName?: string })?.code;
+              const name = (e as { codeName?: string })?.codeName;
+              if (code !== 51003 && name !== "UserAlreadyExists") break;
+            }
+          }
         }
       }
       const values = {
@@ -394,11 +415,22 @@ export class DatabasesService {
         user: dbUser || undefined,
         password: dbUser ? password : undefined,
         recovered: !!recoveredKey,
+        credentialMode: mode,
       };
     }
 
     assertCapability(server, "manageRoles", "create roles");
-    const dbUser = `ndb_${nk}_user`;
+    const engine = engineFor(server.engine);
+    const previousUser = recoveredKey ? `ndb_${recoveredKey}_user` : undefined;
+    const keepPrevious = mode === "new" && !!previousUser;
+    let dbUser = `ndb_${nk}_user`;
+    if (keepPrevious) {
+      const [onServer, registryRoles] = await Promise.all([
+        engine.listRoles(conn),
+        db.select({ user: schema.databases.dbUser }).from(schema.databases).where(eq(schema.databases.serverId, serverId)),
+      ]);
+      dbUser = nextManagedRoleName(nk, [...onServer.map((r) => r.name), ...registryRoles.map((r) => r.user)]);
+    }
     const password = newPassword();
     const id = reusable?.id ?? randomUUID();
     const values = {
@@ -419,14 +451,14 @@ export class DatabasesService {
     }
 
     try {
-      const engine = engineFor(server.engine);
       try {
         await engine.createRole(conn, dbUser, password);
       } catch (e) {
         if (e instanceof ApiError && e.code === "ROLE_EXISTS") await engine.setRolePassword(conn, dbUser, password);
         else throw e;
       }
-      await engine.grantDb(conn, dbName, dbUser);
+      if (keepPrevious) await engine.grantDbPrivileges(conn, dbName, dbUser);
+      else await engine.grantDb(conn, dbName, dbUser);
       await engine.grantTablePrivileges(conn, dbName, dbUser, "all");
       // Adoption grants privileges but leaves existing objects owned by the old
       // owner. Hand tables/views/sequences to the managed role so it can ALTER
@@ -435,9 +467,15 @@ export class DatabasesService {
         server.engine === "postgres"
           ? await engine.transferObjectOwnership(conn, dbName, dbUser)
           : undefined;
+      if (keepPrevious && previousUser) {
+        // Ownership moved away from the previous account; re-grant it so apps
+        // still connected with the untouched password keep working.
+        await engine.grantDbPrivileges(conn, dbName, previousUser);
+        await engine.grantTablePrivileges(conn, dbName, previousUser, "all");
+      }
       await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
       await this.ensureDefaultBackupJob(orgId, serverId, dbName).catch(() => {});
-      return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl, recovered: !!recoveredKey, ownership };
+      return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl, recovered: !!recoveredKey, credentialMode: mode, keptUser: keepPrevious ? previousUser : undefined, ownership };
     } catch (e) {
       await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
       throw e;

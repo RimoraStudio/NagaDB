@@ -7,7 +7,7 @@
 
 ## Resource model
 
-NagaDB can provision a managed MongoDB database by creating its initial collection and a database-scoped `readWrite` user. Adoption records an existing database without changing its data or users. An adopted database can remain on the registered server credentials until an operator explicitly sets up its NagaDB-managed connection user. A database left behind by an earlier NagaDB install (`ndb_<key>_db`) is recognised on re-adoption: its original key is restored and its `ndb_<key>_user` account is reused with a reset password. NagaDB does not create a SQL backup job for MongoDB.
+NagaDB can provision a managed MongoDB database by creating its initial collection and a database-scoped `readWrite` user. Adoption records an existing database without changing its data or users. An adopted database can remain on the registered server credentials until an operator explicitly sets up its NagaDB-managed connection user. A database left behind by an earlier NagaDB install (`ndb_<key>_db`) is recognised on re-adoption: its original key is restored and its `ndb_<key>_user` account is reused with a reset password. With `credentialMode: "new"` a separate `ndb_<key>_uN` user is created and the previous account keeps its password. NagaDB does not create a SQL backup job for MongoDB.
 
 Seed-list hosts, `replicaSet`, `authSource`, and SRV mode are preserved. Atlas SRV records are resolved by the MongoDB driver. Managed MongoDB users are authenticated against their database; the registered server credentials are used for adapter operations.
 

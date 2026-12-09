@@ -2335,8 +2335,14 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
   const [copied, setCopied] = useState(false);
   const [adoptCreds, setAdoptCreds] = useState<any>();
   const [adoptErr, setAdoptErr] = useState<string>();
+  const [credentialMode, setCredentialMode] = useState<"new" | "reuse">("new");
   const adopt = useMutation({
-    mutationFn: () => post("/v1/databases/adopt", { serverId: server.id, database: d.name }),
+    mutationFn: () =>
+      post("/v1/databases/adopt", {
+        serverId: server.id,
+        database: d.name,
+        ...(recoveredKey ? { credentialMode } : {}),
+      }),
     onSuccess: (r) => {
       setAdoptCreds(r);
       qc.invalidateQueries({ queryKey: ["databases"] });
@@ -2378,10 +2384,23 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
 
         {recoveredKey && !managed && (
           <div className="rounded-md border border-accent/25 bg-accent/5 px-3 py-2 text-[12px] text-muted">
-            Previously managed by NagaDB as <span className="font-mono text-accent">{recoveredKey}</span>. Adopting reuses the
-            existing <span className="font-mono">ndb_{recoveredKey}_user</span> credential and resets its password — no duplicate
-            role is created.
+            Previously managed by NagaDB as <span className="font-mono text-accent">{recoveredKey}</span>. Choose how to
+            handle the existing <span className="font-mono">ndb_{recoveredKey}_user</span> credential.
           </div>
+        )}
+
+        {recoveredKey && !managed && !adoptCreds && (
+          <Field label="Credential">
+            <Select value={credentialMode} onChange={(e: any) => setCredentialMode(e.target.value)}>
+              <option value="new">Create a new owner role — old account and password untouched (no downtime)</option>
+              <option value="reuse">Reset the existing ndb_{recoveredKey}_user password</option>
+            </Select>
+            <p className="mt-1 text-[11px] text-faint">
+              {credentialMode === "new"
+                ? "A new ndb_*_uN role gets full privileges and object ownership; the previous account keeps working, so apps using it do not break."
+                : "The existing role keeps its name, but every app using its password must be updated or it will fail to connect."}
+            </p>
+          </Field>
         )}
 
         {isMongo ? (
@@ -2433,6 +2452,11 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
                   : ""}
               </p>
             )}
+            {adoptCreds.keptUser && (
+              <p className="mt-2 text-[11px] text-muted">
+                <span className="font-mono">{adoptCreds.keptUser}</span> was left unchanged — its password still works.
+              </p>
+            )}
           </div>
         )}
         {adoptErr && (
@@ -2445,7 +2469,9 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
               title={`Adopt ${d.name}?`}
               desc={
                 recoveredKey
-                  ? `Reuses the existing ndb_${recoveredKey}_user account, resets its password and grants it full privileges on ${d.name}. Data is untouched.`
+                  ? credentialMode === "new"
+                    ? `Creates a new owner role with full privileges and object ownership on ${d.name}. The existing ndb_${recoveredKey}_user and its password are left unchanged. Data is untouched.`
+                    : `Resets the password of ndb_${recoveredKey}_user, then grants it full privileges and ownership on ${d.name}. Apps using the old password will fail until updated. Data is untouched.`
                   : isMongo
                     ? `Registers ${d.name} for NagaDB's document browser. Existing MongoDB users and data are untouched.`
                     : `Creates a dedicated ndb_* role with full privileges, takes ownership of existing tables, views and sequences, and registers it as managed. Data is untouched.`

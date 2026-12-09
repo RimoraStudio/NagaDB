@@ -52,11 +52,11 @@ export class DatabasesController {
 
   @Post("adopt")
   async adopt(@Req() req: Request, @Body() body: unknown) {
-    const b = (body ?? {}) as { serverId?: string; database?: string; key?: string };
+    const b = (body ?? {}) as { serverId?: string; database?: string; key?: string; credentialMode?: string };
     requireScope(req, "databases:write", { serverId: b.serverId });
     await this.plans.assertCan(req.caller!.orgId, "databases");
-    const r = await this.databases.adopt(req.caller!.orgId, String(b.serverId ?? ""), String(b.database ?? ""), b.key);
-    await this.audit.log(req.caller!.orgId, "database.adopt", r.key, { serverId: b.serverId, database: b.database }, actor(req));
+    const r = await this.databases.adopt(req.caller!.orgId, String(b.serverId ?? ""), String(b.database ?? ""), b.key, b.credentialMode);
+    await this.audit.log(req.caller!.orgId, "database.adopt", r.key, { serverId: b.serverId, database: b.database, credentialMode: r.credentialMode, keptUser: r.keptUser }, actor(req));
     return r;
   }
 

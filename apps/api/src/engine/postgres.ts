@@ -246,6 +246,13 @@ export async function grantDb(conn: ServerConn, database: string, role: string) 
   });
 }
 
+/** Grant full database privileges without changing the database owner. */
+export async function grantDbPrivileges(conn: ServerConn, database: string, role: string) {
+  await withAdmin(conn, async (c) => {
+    await c.query(`GRANT ALL PRIVILEGES ON DATABASE ${quoteDbIdent(database)} TO ${quoteIdent(role)}`);
+  });
+}
+
 export async function grantTablePrivileges(conn: ServerConn, database: string, role: string, level: "read" | "readwrite" | "all") {
   const grants =
     level === "read"

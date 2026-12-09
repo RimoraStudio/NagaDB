@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, OBJ_NAME_RE, managedDbKey, nameKey, quoteDbIdent, quoteIdent } from "./identifiers";
+import { DATABASE_KEY_RE, DB_IDENT_RE, IDENT_RE, OBJ_NAME_RE, managedDbKey, nameKey, nextManagedRoleName, quoteDbIdent, quoteIdent } from "./identifiers";
 
 describe("nameKey", () => {
   it("lowercases and replaces dashes, dots and spaces with underscores", () => {
@@ -7,6 +7,13 @@ describe("nameKey", () => {
     expect(nameKey("PROD")).toBe("prod");
     expect(nameKey("a-b c_d")).toBe("a_b_c_d");
     expect(nameKey("MRTJC-Mr.HR")).toBe("mrtjc_mr_hr");
+  });
+});
+
+describe("nextManagedRoleName", () => {
+  it("returns the next free managed role without colliding with existing ones", () => {
+    expect(nextManagedRoleName("orders", [])).toBe("ndb_orders_u2");
+    expect(nextManagedRoleName("orders", ["ndb_orders_user", "ndb_orders_u2"])).toBe("ndb_orders_u3");
   });
 });
 

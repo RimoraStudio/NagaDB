@@ -7,7 +7,7 @@
 
 ## Resource model
 
-NagaDB uses the same adapter for MySQL and MariaDB. A provisioned NagaDB database maps to a physical SQL database plus a managed login user with grants. Adoption registers an existing database and establishes NagaDB-managed access where the remote account permits it. A database from an earlier NagaDB install (`ndb_<key>_db`) is recognised on re-adoption, restoring its original key and reusing its existing `ndb_<key>_user` login.
+NagaDB uses the same adapter for MySQL and MariaDB. A provisioned NagaDB database maps to a physical SQL database plus a managed login user with grants. Adoption registers an existing database and establishes NagaDB-managed access where the remote account permits it. A database from an earlier NagaDB install (`ndb_<key>_db`) is recognised on re-adoption, restoring its original key and reusing its existing `ndb_<key>_user` login; `credentialMode: "new"` instead creates a separate `ndb_<key>_uN` user and leaves the previous account untouched.
 
 ## Supported surface
 
