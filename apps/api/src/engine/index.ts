@@ -1,4 +1,5 @@
 import { ApiError, ENGINES, type EngineId } from "@nagadb/shared";
+import type { EngineCore } from "./contracts.js";
 import * as postgres from "./postgres.js";
 import * as mysql from "./mysql.js";
 import * as mongodb from "./mongodb.js";
@@ -24,6 +25,20 @@ const IMPLS = {
   mongodb: mongoAdapter,
   redis: redis as unknown as typeof postgres,
 } as const;
+
+/**
+ * Compile-time guarantee that every implemented engine exposes the shared core
+ * surface. The `typeof postgres` casts above hide drift; this check does not,
+ * so a new adapter that forgets e.g. `dbStats` fails `tsc` instead of throwing
+ * at runtime on a metrics sweep.
+ */
+const ENGINE_CORE: Record<"postgres" | "mysql" | "mongodb" | "redis", EngineCore> = {
+  postgres,
+  mysql,
+  mongodb,
+  redis,
+};
+void ENGINE_CORE;
 
 export function engineFor(id: string): typeof postgres {
   const meta = ENGINES[id as EngineId];

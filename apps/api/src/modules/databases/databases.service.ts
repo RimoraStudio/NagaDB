@@ -416,22 +416,29 @@ export class DatabasesService {
     }
 
     try {
+      const engine = engineFor(server.engine);
       try {
-        await engineFor(server.engine).createRole(conn, dbUser, password);
+        await engine.createRole(conn, dbUser, password);
       } catch (e) {
-        if (e instanceof ApiError && e.code === "ROLE_EXISTS") await engineFor(server.engine).setRolePassword(conn, dbUser, password);
+        if (e instanceof ApiError && e.code === "ROLE_EXISTS") await engine.setRolePassword(conn, dbUser, password);
         else throw e;
       }
-      await engineFor(server.engine).grantDb(conn, dbName, dbUser);
-      await engineFor(server.engine).grantTablePrivileges(conn, dbName, dbUser, "all");
+      await engine.grantDb(conn, dbName, dbUser);
+      await engine.grantTablePrivileges(conn, dbName, dbUser, "all");
+      // Adoption grants privileges but leaves existing objects owned by the old
+      // owner. Hand tables/views/sequences to the managed role so it can ALTER
+      // and DROP them, not just read and write.
+      const ownership =
+        server.engine === "postgres"
+          ? await engine.transferObjectOwnership(conn, dbName, dbUser)
+          : undefined;
       await db.update(schema.databases).set({ status: "active" }).where(eq(schema.databases.id, id));
       await this.ensureDefaultBackupJob(orgId, serverId, dbName).catch(() => {});
+      return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl, recovered: !!recoveredKey, ownership };
     } catch (e) {
       await db.update(schema.databases).set({ status: "failed" }).where(eq(schema.databases.id, id));
       throw e;
     }
-
-    return { key, host: server.host, port: server.port, database: dbName, user: dbUser, password, ssl: server.ssl, recovered: !!recoveredKey };
   }
 
   async list(orgId: string, filter: { serverId?: string; status?: string; branches?: boolean }) {

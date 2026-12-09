@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, gte, lt, ne, not, isNull } from "drizzle-orm";
 import { db, schema } from "../../registry/db.js";
@@ -7,6 +7,7 @@ import { engineFor } from "../../engine/index.js";
 import { mongoOptionsFrom } from "../../engine/connection-options.js";
 import { type Plan } from "@nagadb/shared";
 import { planLimits } from "../plans/plan.service.js";
+import { SchedulerService } from "../scheduler/scheduler.service.js";
 
 const SAMPLE_MS = 60_000;
 const RETENTION_MS = 7 * 24 * 3600_000;
@@ -14,19 +15,13 @@ const DAY_MS = 24 * 3600_000;
 const INF = Number.MAX_SAFE_INTEGER;
 
 @Injectable()
-export class MetricsService implements OnModuleInit, OnModuleDestroy {
-  private timer?: NodeJS.Timeout;
+export class MetricsService {
   private tick = 0;
   private lastJanitorDay = "";
 
-  onModuleInit() {
-    void this.sample();
-    void this.janitor();
-    this.timer = setInterval(() => void this.sample(), SAMPLE_MS);
-  }
-
-  onModuleDestroy() {
-    clearInterval(this.timer);
+  constructor(scheduler: SchedulerService) {
+    scheduler.register({ name: "metrics-sample", intervalMs: SAMPLE_MS, immediate: true, run: () => this.sample() });
+    scheduler.register({ name: "metrics-janitor", intervalMs: DAY_MS, immediate: true, run: () => this.janitor() });
   }
 
   private async sample() {

@@ -2423,6 +2423,16 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
             ) : (
               <p className="text-[11px] text-muted">No data or MongoDB users were changed. The collection/document explorer is now available.</p>
             )}
+            {adoptCreds.ownership && (
+              <p className="mt-2 text-[11px] text-muted">
+                {adoptCreds.ownership.transferred} existing object
+                {adoptCreds.ownership.transferred === 1 ? "" : "s"} now owned by{" "}
+                <span className="font-mono">{adoptCreds.user}</span>.
+                {adoptCreds.ownership.failed?.length
+                  ? ` ${adoptCreds.ownership.failed.length} could not be re-owned (left with their original owner).`
+                  : ""}
+              </p>
+            )}
           </div>
         )}
         {adoptErr && (
@@ -2438,7 +2448,7 @@ function DbInfoModal({ server, d, managed, onClose }: { server: any; d: any; man
                   ? `Reuses the existing ndb_${recoveredKey}_user account, resets its password and grants it full privileges on ${d.name}. Data is untouched.`
                   : isMongo
                     ? `Registers ${d.name} for NagaDB's document browser. Existing MongoDB users and data are untouched.`
-                    : `Creates a dedicated ndb_* role with full privileges on ${d.name} and registers it as managed. Data is untouched.`
+                    : `Creates a dedicated ndb_* role with full privileges, takes ownership of existing tables, views and sequences, and registers it as managed. Data is untouched.`
               }
               confirmLabel="Adopt"
               onConfirm={() => adopt.mutate()}

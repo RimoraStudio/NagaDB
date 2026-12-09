@@ -25,6 +25,7 @@ import { HostsService } from "./modules/hosts/hosts.service.js";
 import { HostsController } from "./modules/hosts/hosts.controller.js";
 import { BillingService } from "./modules/billing/billing.service.js";
 import { BillingController } from "./modules/billing/billing.controller.js";
+import { SchedulerService } from "./modules/scheduler/scheduler.service.js";
 import { ErrorFilter } from "./common/error.filter.js";
 
 @Module({
@@ -45,6 +46,7 @@ import { ErrorFilter } from "./common/error.filter.js";
   ],
   providers: [
     AuthService,
+    SchedulerService,
     AuditService,
     PlanService,
     ServersService,

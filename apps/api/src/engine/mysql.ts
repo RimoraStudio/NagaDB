@@ -347,6 +347,12 @@ export async function listDatabases(conn: ServerConn) {
   });
 }
 
+/** Per-database samples for the metrics history; MySQL has no commit counters here. */
+export async function dbStats(conn: ServerConn) {
+  const dbs = await listDatabases(conn);
+  return dbs.map((d) => ({ name: d.name, connections: d.connections, commits: 0, sizeBytes: d.sizeBytes }));
+}
+
 export async function listRoles(conn: ServerConn) {
   return withAdmin(conn, async (c) => {
     const r = await q(

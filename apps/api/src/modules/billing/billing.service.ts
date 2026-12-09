@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt, isNotNull } from "drizzle-orm";
 import { BakongKHQR, IndividualInfo, MerchantInfo, khqrData } from "bakong-khqr";
@@ -7,6 +7,7 @@ import { db, schema } from "../../registry/db.js";
 import { config } from "../../config.js";
 import { AuditService } from "../audit/audit.service.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { SchedulerService } from "../scheduler/scheduler.service.js";
 
 export const CHECKOUT_TTL_MS = 30 * 60_000;
 const POLL_MS = 60_000;
@@ -53,23 +54,14 @@ async function verifyMd5(md5: string): Promise<boolean> {
 }
 
 @Injectable()
-export class BillingService implements OnModuleInit, OnModuleDestroy {
-  private timer?: NodeJS.Timeout;
-  private polling = false;
-
+export class BillingService {
   constructor(
     private audit: AuditService,
     private notifications: NotificationsService,
-  ) {}
-
-  onModuleInit() {
-    if (!config.bakongToken) return;
-    this.timer = setInterval(() => void this.poll(), POLL_MS);
-    this.timer.unref();
-  }
-
-  onModuleDestroy() {
-    clearInterval(this.timer);
+    scheduler: SchedulerService,
+  ) {
+    if (config.bakongToken)
+      scheduler.register({ name: "billing-poll", intervalMs: POLL_MS, run: () => this.poll() });
   }
 
   private generateKhqr(amountUsd: number, billNumber: string, expiresAt: number) {
@@ -183,8 +175,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async poll() {
-    if (this.polling || !config.bakongToken) return;
-    this.polling = true;
+    if (!config.bakongToken) return;
     try {
       const pending = await db
         .select()
@@ -209,8 +200,6 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       }
     } catch {
       // never throw from the scheduler
-    } finally {
-      this.polling = false;
     }
   }
 }

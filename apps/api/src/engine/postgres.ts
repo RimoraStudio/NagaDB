@@ -293,6 +293,64 @@ export async function grantTablePrivileges(conn: ServerConn, database: string, r
   );
 }
 
+const OWNER_RELATION_KEYWORDS: Record<string, string> = {
+  r: "TABLE",
+  p: "TABLE",
+  v: "VIEW",
+  m: "MATERIALIZED VIEW",
+  S: "SEQUENCE",
+  f: "FOREIGN TABLE",
+};
+
+/** SQL that hands one existing relation to another role. Exported for tests. */
+export function alterOwnerSql(relkind: string, schema: string, name: string, role: string) {
+  if (!OBJ_NAME_RE.test(schema) || !OBJ_NAME_RE.test(name) || !OBJ_NAME_RE.test(role))
+    throw new ApiError(422, "VALIDATION_ERROR", "invalid identifier");
+  const keyword = OWNER_RELATION_KEYWORDS[relkind];
+  if (!keyword) throw new ApiError(422, "VALIDATION_ERROR", `unsupported relation kind "${relkind}"`);
+  return `ALTER ${keyword} ${quoteIdent(schema)}.${quoteIdent(name)} OWNER TO ${quoteIdent(role)}`;
+}
+
+/**
+ * Transfer ownership of every existing user relation in the database to `role`.
+ *
+ * Adoption grants privileges but leaves the original owner in place, so the
+ * managed user could not ALTER/DROP objects it should own. This walks tables,
+ * partitioned tables, views, materialized views, sequences and foreign tables
+ * and reassigns them. Objects the admin cannot reassign are reported instead of
+ * aborting the whole adoption, because grants have already been applied.
+ */
+export async function transferObjectOwnership(conn: ServerConn, database: string, role: string) {
+  return withAdmin(
+    conn,
+    async (c) => {
+      const { rows } = await c.query<{ schema: string; name: string; relkind: string }>(
+        `SELECT n.nspname AS schema, c.relname AS name, c.relkind AS relkind
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind IN ('r','p','v','m','S','f')
+           AND n.nspname !~ '^pg_'
+           AND n.nspname <> 'information_schema'
+           AND pg_get_userbyid(c.relowner) <> $1
+         ORDER BY 1, 2`,
+        [role],
+      );
+      let transferred = 0;
+      const failed: string[] = [];
+      for (const row of rows) {
+        try {
+          await c.query(alterOwnerSql(row.relkind, row.schema, row.name, role));
+          transferred++;
+        } catch {
+          failed.push(`${row.schema}.${row.name}`);
+        }
+      }
+      return { transferred, failed };
+    },
+    database,
+  );
+}
+
 export async function revokeDbPrivileges(conn: ServerConn, database: string, role: string) {
   await withAdmin(conn, async (c) => {
     await c.query(`REVOKE ALL PRIVILEGES ON DATABASE ${quoteDbIdent(database)} FROM ${quoteIdent(role)}`);

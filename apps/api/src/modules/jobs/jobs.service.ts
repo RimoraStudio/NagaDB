@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { ApiError } from "@nagadb/shared";
@@ -7,25 +7,19 @@ import { decrypt } from "../../common/crypto.js";
 import { engineFor } from "../../engine/index.js";
 import { performBackup, scrubSecrets } from "../databases/dump.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { SchedulerService } from "../scheduler/scheduler.service.js";
 
 const KINDS = ["vacuum", "analyze", "vacuum_analyze", "backup"] as const;
 type JobKind = (typeof KINDS)[number];
 const TICK_MS = 30_000;
 
 @Injectable()
-export class JobsService implements OnModuleInit, OnModuleDestroy {
-  private timer?: NodeJS.Timeout;
-  private ticking = false;
-
-  constructor(private notifications: NotificationsService) {}
-
-  onModuleInit() {
-    this.timer = setInterval(() => void this.tick(), TICK_MS);
-    this.timer.unref();
-  }
-
-  onModuleDestroy() {
-    clearInterval(this.timer);
+export class JobsService {
+  constructor(
+    private notifications: NotificationsService,
+    scheduler: SchedulerService,
+  ) {
+    scheduler.register({ name: "backup-scheduler", intervalMs: TICK_MS, run: () => this.tick() });
   }
 
   async list(orgId: string, serverId: string, database: string) {
@@ -151,8 +145,6 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async tick() {
-    if (this.ticking) return;
-    this.ticking = true;
     try {
       const jobs = await db.select().from(schema.jobs).where(eq(schema.jobs.enabled, true));
       const now = Date.now();
@@ -187,8 +179,6 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
       }
     } catch {
       // never throw from the scheduler
-    } finally {
-      this.ticking = false;
     }
   }
 

@@ -14,6 +14,8 @@ export const config = {
   importConcurrency: Number(process.env.IMPORT_CONCURRENCY ?? 2),
   backupOffloadCmd: env("BACKUP_OFFLOAD_CMD"), // shell template with {file}, e.g. "rclone copy {file} r2:nagadb"
   logLevel: process.env.LOG_LEVEL ?? "info",
+  /** Set NAGADB_BACKGROUND_WORKERS=off on a replica that should only serve HTTP. */
+  backgroundWorkers: (process.env.NAGADB_BACKGROUND_WORKERS ?? "on").toLowerCase() !== "off",
   sessionSecret: env("SESSION_SECRET") ?? env("NAGADB_SECRET_KEY"),
   bakongAccountId: env("BAKONG_ACCOUNT_ID"),
   bakongMerchantName: env("BAKONG_MERCHANT_NAME") ?? "NAGADB",

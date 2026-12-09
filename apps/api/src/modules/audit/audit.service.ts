@@ -1,21 +1,23 @@
-import { Injectable, OnModuleInit } from "@nestjs/common";
+import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, lt, sql } from "drizzle-orm";
 import { db, schema } from "../../registry/db.js";
 import { config } from "../../config.js";
 import { AuthService } from "../auth/auth.service.js";
+import { SchedulerService } from "../scheduler/scheduler.service.js";
 
 @Injectable()
-export class AuditService implements OnModuleInit {
-  constructor(private auth: AuthService) {}
-
-  onModuleInit() {
-    const sweep = () => {
-      this.enforceRetention().catch(() => {});
-      this.auth.pruneExpired().catch(() => {});
-    };
-    sweep();
-    setInterval(sweep, 6 * 3600_000).unref();
+export class AuditService {
+  constructor(
+    private auth: AuthService,
+    scheduler: SchedulerService,
+  ) {
+    scheduler.register({
+      name: "audit-retention",
+      intervalMs: 6 * 3600_000,
+      immediate: true,
+      run: () => Promise.all([this.enforceRetention(), this.auth.pruneExpired()]),
+    });
   }
 
   async log(orgId: string | null, action: string, target: string, detail?: unknown, actor?: string) {
