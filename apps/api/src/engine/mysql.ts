@@ -482,6 +482,7 @@ export async function createTable(
   schema: string,
   table: string,
   columns: { name: string; type: string; notNull?: boolean; pk?: boolean }[],
+  _owner?: string,
 ) {
   if (!IDENT_RE.test(table)) throw new ApiError(422, "VALIDATION_ERROR", "invalid table name");
   const sch = effSchema(schema, database);

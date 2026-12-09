@@ -749,6 +749,7 @@ export async function createTable(
   schema: string,
   table: string,
   columns: { name: string; type: string; notNull?: boolean; pk?: boolean }[],
+  owner?: string,
 ) {
   if (!OBJ_NAME_RE.test(table) || !OBJ_NAME_RE.test(schema)) throw new ApiError(422, "VALIDATION_ERROR", "invalid table/schema name");
   if (!columns.length) throw new ApiError(422, "VALIDATION_ERROR", "at least one column required");
@@ -770,6 +771,12 @@ export async function createTable(
       );
       if (exists.rows.length) throw new ApiError(409, "DB_EXISTS", "table already exists");
       await c.query(`CREATE TABLE ${quoteIdent(schema)}.${quoteIdent(table)} (${defs.join(", ")})`);
+      // Tables created through NagaDB must belong to the managed role, not to
+      // the admin account used to run the DDL.
+      if (owner) {
+        if (!OBJ_NAME_RE.test(owner)) throw new ApiError(422, "VALIDATION_ERROR", "invalid owner role");
+        await c.query(`ALTER TABLE ${quoteIdent(schema)}.${quoteIdent(table)} OWNER TO ${quoteIdent(owner)}`);
+      }
     },
     database,
   );

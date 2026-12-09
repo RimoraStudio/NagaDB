@@ -488,7 +488,21 @@ export class ServersService {
   ) {
     const s = await this.get(orgId, id);
     assertWritable(s);
-    await engineFor(s.engine).createTable(connOf(s), dbName, input.schema || "public", input.name, input.columns ?? []);
+    const managed = await db.query.databases.findFirst({
+      where: and(
+        eq(schema.databases.orgId, orgId),
+        eq(schema.databases.serverId, id),
+        eq(schema.databases.database, dbName),
+      ),
+    });
+    await engineFor(s.engine).createTable(
+      connOf(s),
+      dbName,
+      input.schema || "public",
+      input.name,
+      input.columns ?? [],
+      managed?.dbUser || undefined,
+    );
   }
 
   async describeTable(orgId: string, id: string, dbName: string, table: string) {
