@@ -17,6 +17,11 @@ describe("changelog release notes", () => {
     });
   });
 
+  it("falls back to the newest released notes when the running version has no section", () => {
+    const markdown = "## [Unreleased]\n\n## [2.4.0] - 2026-10-31\n- Newest note.\n\n## [2.3.0] - 2026-10-01\n- Older note.";
+    expect(parseChangelog(markdown, "2.5.0-dev")).toEqual({ version: "2.4.0", notes: "- Newest note." });
+  });
+
   it("returns empty notes when no matching or Unreleased section exists", () => {
     expect(parseChangelog("# Changelog\nNo entries yet.", "2.4.0")).toEqual({ version: "2.4.0", notes: "" });
   });

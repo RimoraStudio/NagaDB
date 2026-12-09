@@ -1,6 +1,6 @@
 # Feature status
 
-Status of NagaDB **v1.13.2**. `[x]` means implemented; `[ ]` means not shipped. Engine-specific availability and limitations are called out below rather than implied to be universal.
+Status of NagaDB **v1.15.0**. `[x]` means implemented; `[ ]` means not shipped. Engine-specific availability and limitations are called out below rather than implied to be universal.
 
 ## Supported engines
 
