@@ -4,6 +4,11 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-09
+
+### Added
+- Re-adopting a database left behind by an earlier NagaDB install (`ndb_<key>_db` with its `ndb_<key>_user` login) now restores the original key and reuses the existing credential, resetting its password, instead of refusing the name or creating a duplicate role.
+
 ## [1.13.3] - 2026-11-29
 
 ### Improved

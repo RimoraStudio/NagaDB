@@ -14,7 +14,7 @@ RUN pnpm --filter @nagadb/api deploy --prod --legacy /out
 
 # ---------- runtime ----------
 FROM node:24-slim
-ARG NAGADB_VERSION=1.13.2
+ARG NAGADB_VERSION=1.14.0
 # pg_dump must be >= the managed server major (PGDG carries the latest client)
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
