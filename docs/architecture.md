@@ -12,7 +12,7 @@ packages/shared — zod schemas, scopes, plan limits, engine catalog, identifier
 ```
 
 - **Registry** — `apps/api/src/registry/{db,schema}.ts`. Every row is `org_id`-scoped. `migrate()` is additive bootstrap DDL; drizzle-kit migrations are still TODO.
-- **Modules** — `apps/api/src/modules/<domain>/`: controller (HTTP + zod) → service (business rules) → engine adapter or registry.
+- **Modules** — `apps/api/src/modules/<domain>/`: controller (HTTP + zod) → service (business rules) → engine adapter or registry. `databases/` is split by surface: `databases.service` (SQL lifecycle, backups, snapshots, credentials), `mongo-databases.service` (documents/collections/indexes), `redis-databases.service` (keys/commands); `database-context.ts` holds shared org-scoped lookup and connection construction.
 - **Engine adapters** — `apps/api/src/engine/<engine>.ts`, dispatched by `engineFor(server.engine)`.
 - **Shared contracts** — `packages/shared`: the single source of truth for scopes, plans, engine metadata and identifiers. Web and API both import it.
 

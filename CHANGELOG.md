@@ -4,6 +4,9 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+### Changed
+- MongoDB and Redis database operations moved into dedicated surface services with a shared `database-context.ts`; the engine-specific seam no longer lives entirely in `DatabasesService`. No API or behaviour changes.
+
 ## [1.16.1] - 2026-12-09
 
 ### Fixed

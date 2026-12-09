@@ -14,7 +14,6 @@ import {
   nameKey,
   nextManagedRoleName,
   parseCapabilities,
-  redisCommandPolicy,
   type MongoCreateIndexInput,
 } from "@nagadb/shared";
 import { db, schema } from "../../registry/db.js";
@@ -24,6 +23,8 @@ import { mongoOptionsFrom } from "../../engine/connection-options.js";
 import * as mongo from "../../engine/mongodb.js";
 import * as redis from "../../engine/redis.js";
 import { NotificationsService } from "../notifications/notifications.service.js";
+import { MongoDatabasesService } from "./mongo-databases.service.js";
+import { RedisDatabasesService } from "./redis-databases.service.js";
 import { backupsDir, performBackup, runPgRestore } from "./dump.js";
 
 function connOf(s: typeof schema.servers.$inferSelect) {
@@ -57,7 +58,11 @@ const pub = (t: typeof schema.databases.$inferSelect, s?: typeof schema.servers.
 
 @Injectable()
 export class DatabasesService {
-  constructor(private notifications: NotificationsService) {}
+  constructor(
+    private notifications: NotificationsService,
+    private mongoService: MongoDatabasesService,
+    private redisService: RedisDatabasesService,
+  ) {}
 
   private async resolveServer(orgId: string, serverId?: string) {
     if (serverId) {
@@ -1359,112 +1364,70 @@ export class DatabasesService {
     return { t, s };
   }
 
-  private async getMongoDatabase(orgId: string, key: string) {
-    const target = await this.getActive(orgId, key);
-    if (target.s.engine !== "mongodb")
-      throw new ApiError(422, "FEATURE_GATED", "document browsing is available only for MongoDB databases");
-    return target;
-  }
-
-  private assertMongoWritable(server: typeof schema.servers.$inferSelect) {
-    if (server.readOnly) throw new ApiError(403, "FORBIDDEN", "MongoDB server is registered as read-only");
-  }
-
-  private async getRedisDatabase(orgId: string, key: string) {
-    const target = await this.getActive(orgId, key);
-    if (target.s.engine !== "redis")
-      throw new ApiError(422, "FEATURE_GATED", "key browsing is available only for Redis databases");
-    return target;
-  }
-
+  // MongoDB and Redis operations live in their own surface services. These thin
+  // delegates keep the controller contract while the engine seam is split.
   async redisKeys(orgId: string, key: string, cursor: string, match: string, count: number) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    return redis.scanKeys(connOf(s), Number(t.database), cursor, match, count);
+    return this.redisService.redisKeys(orgId, key, cursor, match, count);
   }
 
   async redisKey(orgId: string, key: string, redisKey: string) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    return redis.readKey(connOf(s), Number(t.database), redisKey);
+    return this.redisService.redisKey(orgId, key, redisKey);
   }
 
   async updateRedisString(orgId: string, key: string, redisKey: string, value: string) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
-    return redis.updateStringKey(connOf(s), Number(t.database), redisKey, value);
+    return this.redisService.updateRedisString(orgId, key, redisKey, value);
   }
 
   async createRedisString(orgId: string, key: string, redisKey: string, value: string) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
-    return redis.createStringKey(connOf(s), Number(t.database), redisKey, value);
+    return this.redisService.createRedisString(orgId, key, redisKey, value);
   }
 
   async renameRedisKey(orgId: string, key: string, redisKey: string, nextKey: string) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    if (s.readOnly) throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
-    return redis.renameKey(connOf(s), Number(t.database), redisKey, nextKey);
+    return this.redisService.renameRedisKey(orgId, key, redisKey, nextKey);
   }
 
   async redisSummary(orgId: string, key: string) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    return redis.databaseSummary(connOf(s), Number(t.database));
+    return this.redisService.redisSummary(orgId, key);
   }
 
   async redisCommand(orgId: string, key: string, args: string[]) {
-    const { t, s } = await this.getRedisDatabase(orgId, key);
-    if (s.readOnly && redisCommandPolicy(args, Number(t.database)).writes)
-      throw new ApiError(403, "FORBIDDEN", "Redis server is registered as read-only");
-    return redis.executeCommand(connOf(s), Number(t.database), args);
+    return this.redisService.redisCommand(orgId, key, args);
   }
 
   async mongoCollections(orgId: string, key: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    return mongo.listCollections(connOf(s), t.database);
+    return this.mongoService.mongoCollections(orgId, key);
   }
 
   async mongoDatabaseStats(orgId: string, key: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    return mongo.databaseStats(connOf(s), t.database);
+    return this.mongoService.mongoDatabaseStats(orgId, key);
   }
 
   async mongoCreateCollection(orgId: string, key: string, name: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.createCollection(connOf(s), t.database, name);
+    return this.mongoService.mongoCreateCollection(orgId, key, name);
   }
 
   async mongoRenameCollection(orgId: string, key: string, name: string, nextName: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.renameCollection(connOf(s), t.database, name, nextName);
+    return this.mongoService.mongoRenameCollection(orgId, key, name, nextName);
   }
 
   async mongoDropCollection(orgId: string, key: string, name: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.dropCollection(connOf(s), t.database, name);
+    return this.mongoService.mongoDropCollection(orgId, key, name);
   }
 
   async mongoCollectionStats(orgId: string, key: string, collection: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    return mongo.collectionStats(connOf(s), t.database, collection);
+    return this.mongoService.mongoCollectionStats(orgId, key, collection);
   }
 
   async mongoIndexes(orgId: string, key: string, collection: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    return mongo.listIndexes(connOf(s), t.database, collection);
+    return this.mongoService.mongoIndexes(orgId, key, collection);
   }
 
   async mongoCreateIndex(orgId: string, key: string, input: MongoCreateIndexInput) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.createIndex(connOf(s), t.database, input);
+    return this.mongoService.mongoCreateIndex(orgId, key, input);
   }
 
   async mongoDropIndex(orgId: string, key: string, collection: string, name: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.dropIndex(connOf(s), t.database, collection, name);
+    return this.mongoService.mongoDropIndex(orgId, key, collection, name);
   }
 
   async mongoDocuments(
@@ -1473,26 +1436,19 @@ export class DatabasesService {
     collection: string,
     options: { limit?: number; offset?: number; filter?: string },
   ) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    return mongo.listDocuments(connOf(s), t.database, collection, options);
+    return this.mongoService.mongoDocuments(orgId, key, collection, options);
   }
 
   async mongoInsertDocument(orgId: string, key: string, collection: string, document: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.insertDocument(connOf(s), t.database, collection, document);
+    return this.mongoService.mongoInsertDocument(orgId, key, collection, document);
   }
 
   async mongoReplaceDocument(orgId: string, key: string, collection: string, id: string, document: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.replaceDocument(connOf(s), t.database, collection, id, document);
+    return this.mongoService.mongoReplaceDocument(orgId, key, collection, id, document);
   }
 
   async mongoDeleteDocument(orgId: string, key: string, collection: string, id: string) {
-    const { t, s } = await this.getMongoDatabase(orgId, key);
-    this.assertMongoWritable(s);
-    return mongo.deleteDocument(connOf(s), t.database, collection, id);
+    return this.mongoService.mongoDeleteDocument(orgId, key, collection, id);
   }
 
   async listUsers(orgId: string, key: string) {
