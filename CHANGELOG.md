@@ -4,6 +4,15 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-09
+
+### Added
+- PostgreSQL adoption now transfers ownership of existing tables, views, materialized views, sequences and foreign tables to the managed role, so adopted databases can be altered and dropped by that role instead of only read and written. Objects the admin cannot reassign are reported instead of aborting adoption.
+
+### Changed
+- Metrics sampling, backup scheduling, billing polling and audit retention now run through a single `SchedulerService` with overlap protection; `NAGADB_BACKGROUND_WORKERS=off` lets extra API replicas serve HTTP only.
+- Each engine adapter is checked against a shared `EngineCore` contract at compile time, and MySQL/MariaDB now report per-database metrics.
+
 ## [1.14.0] - 2026-12-09
 
 ### Added
