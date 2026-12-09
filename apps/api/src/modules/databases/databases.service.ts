@@ -298,11 +298,14 @@ export class DatabasesService {
     // the server can be re-adopted after a reinstall instead of refusing them.
     const recoveredKey = server.engine === "redis" ? null : managedDbKey(dbName);
     const identOk = server.engine === "postgres" ? DB_IDENT_RE.test(dbName) : IDENT_RE.test(dbName);
-    if (
-      (server.engine !== "redis" && !identOk) ||
-      (recoveredKey === null && (low.startsWith("ndb_") || low.startsWith("nagadb_") || low.startsWith("pg_")))
-    )
-      throw new ApiError(422, "VALIDATION_ERROR", "cannot adopt this database name");
+    if (server.engine !== "redis" && !identOk)
+      throw new ApiError(422, "VALIDATION_ERROR", `cannot adopt "${dbName}": not a valid database name`);
+    if (recoveredKey === null && /^ndb_(snap|rb|rs)_/.test(low))
+      throw new ApiError(422, "VALIDATION_ERROR", `cannot adopt "${dbName}": NagaDB snapshot/rollback databases are internal`);
+    if (recoveredKey === null && low.startsWith("ndb_"))
+      throw new ApiError(422, "VALIDATION_ERROR", `cannot adopt "${dbName}": NagaDB-managed names must look like ndb_<key>_db. Upgrade to 1.15.0+ to re-adopt them.`);
+    if (recoveredKey === null && (low.startsWith("nagadb_") || low.startsWith("pg_")))
+      throw new ApiError(422, "VALIDATION_ERROR", `cannot adopt "${dbName}": reserved database prefix`);
 
     if (server.engine !== "redis") {
       const onServer = await engineFor(server.engine).listDatabases(conn);
