@@ -4,6 +4,15 @@ Notable changes to NagaDB are recorded here. Released versions are published as 
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-09
+
+### Added
+- Adoption now takes a `credentialMode` for databases previously managed by NagaDB. `"new"` creates a separate `ndb_<key>_uN` owner, transfers object ownership to it and re-grants the previous `ndb_<key>_user`, so the old password keeps working (no downtime). `"reuse"` resets the existing role (previous behaviour). The adopt dialog defaults to `"new"` and explains both.
+- `nextManagedRoleName()` allocates collision-free managed role names.
+
+### Fixed
+- Clearer adoption rejections that name the database and reason.
+
 ## [1.15.1] - 2026-12-09
 
 ### Fixed
